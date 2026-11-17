@@ -7,5 +7,7 @@ declare module "cloudflare:test" {
     CHAT_ROOMS: DurableObjectNamespace;
     PREVIEW_ROOMS: DurableObjectNamespace;
     REGISTRY_ROOMS: DurableObjectNamespace;
+    KEY_DIRECTORY: DurableObjectNamespace<import("../../src/key-directory").KeyDirectory>;
+    AUTH_MODE: string;
   }
 }

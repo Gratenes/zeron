@@ -1,9 +1,14 @@
 import { chatRoute } from "../../src/chat-route";
 import { previewRoute } from "../../src/preview-route";
+import { authenticate } from "../../src/auth";
+import { dialDeviceRoom } from "../../src/device-link";
+import type { Env } from "../../src/env";
+import { handlePluginKeyRoute } from "../../src/plugin-keys";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
+export { KeyDirectory } from "../../src/key-directory";
 import { DurableObject } from "cloudflare:workers";
 
 /** Bare SQLite-backed DO; tests reach its real `ctx.storage.sql` via
@@ -11,12 +16,22 @@ import { DurableObject } from "cloudflare:workers";
 export class TestLogRoom extends DurableObject {}
 
 export default {
-  fetch(request: Request, env: { PREVIEW_ROOMS: DurableObjectNamespace; CHAT_ROOMS: DurableObjectNamespace }): Response | Promise<Response> {
-    // Test credentials exercise the production routing seam without loading
-    // the unrelated session-room WASM inside the Workers test runner.
-    const bearer = request.headers.get("authorization");
-    if (!bearer?.startsWith("Bearer ")) return new Response("Unauthorized", { status: 401 });
-    const [userId, orgId] = bearer.slice(7).split("@");
-    return chatRoute(request, env, userId) ?? previewRoute(request, env, { userId, orgId }) ?? new Response("test fixture", { status: 404 });
+  async fetch(request: Request, env: Env): Promise<Response> {
+    // The production routing seam for what these tests drive (index.ts order:
+    // bearer gate, /plugin-keys, preview, /device/:id/ws), through the real
+    // `forward`, without loading the session-room WASM this tier can't.
+    // AUTH_MODE=dev (vitest.workerd.config.ts): bearer == user id, or user@org.
+    const url = new URL(request.url);
+    const auth = await authenticate(env, request);
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
+    if (pluginKeys) return pluginKeys;
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts[0] === "device" && parts[1] && parts[2] === "ws" && /^[A-Za-z0-9_-]{1,128}$/.test(parts[1])) {
+      return dialDeviceRoom(env, auth, request, url, parts[1]);
+    }
+    const chat = chatRoute(request, env, auth.userId);
+    if (chat) return chat;
+    return previewRoute(request, env, auth) ?? new Response("test fixture", { status: 404 });
   }
 };

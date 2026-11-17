@@ -39,7 +39,11 @@
 import { authenticate } from "./auth";
 import { chatRoute } from "./chat-route";
 import { handleAuthRoute } from "./auth-routes";
-import { AUTH_USER_HEADER, ROOM_KIND_HEADER, type Env } from "./env";
+import type { Env } from "./env";
+import { dialDeviceRoom } from "./device-link";
+import { forward } from "./forward";
+import { KeyDirectory } from "./key-directory";
+import { handlePluginKeyRoute } from "./plugin-keys";
 import { SessionRoom } from "./session-room";
 import { previewRoute } from "./preview-route";
 import { PreviewRoom } from "./preview-room";
@@ -48,7 +52,7 @@ import { RegistryRoom } from "./registry-room";
 import { ChatRoom } from "./chat-room";
 import installSh from "./install.sh";
 
-export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom };
+export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, KeyDirectory };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -70,37 +74,6 @@ const json = (value: unknown, status = 200): Response =>
     status,
     headers: { "content-type": "application/json" }
   });
-
-/** Forward into a DO with the verified user stamped on the request. */
-const forward = (
-  ns: DurableObjectNamespace,
-  name: string,
-  request: Request,
-  userId: string,
-  path: string,
-  search?: string,
-  roomKind?: "workspace"
-): Promise<Response> => {
-  const stub = ns.get(ns.idFromName(name));
-  const url = new URL(request.url);
-  url.pathname = path;
-  if (search !== undefined) url.search = search;
-  const headers = new Headers(request.headers);
-  // room-kind is a Worker-controlled signal (the DO relaxes owner gating for
-  // workspace rooms): clear any inbound value so only the explicit set below —
-  // reached solely on workspace forwards, after the org-membership check —
-  // can assert it. Do not drop this line; passthrough would let a caller
-  // choose their own room kind.
-  headers.delete(ROOM_KIND_HEADER);
-  headers.set(AUTH_USER_HEADER, userId);
-  if (roomKind) headers.set(ROOM_KIND_HEADER, roomKind);
-  return stub.fetch(new Request(url.toString(), { ...requestInit(request), headers }));
-};
-
-const requestInit = (request: Request): RequestInit => ({
-  method: request.method,
-  body: request.body
-});
 
 /** Carry the dialing engine's `&device=` through to the DO (socket
  * attribution in logs — the 2026-08-04 deaf socket was only identifiable by
@@ -161,6 +134,9 @@ export default {
 
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
+
+    const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
+    if (pluginKeys) return pluginKeys;
 
     const preview = previewRoute(request, env, auth);
     if (preview) return preview;
@@ -326,17 +302,7 @@ export default {
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return json({ error: "expected websocket" }, 426);
         }
-        const role = url.searchParams.get("role") === "host" ? "host" : "client";
-        const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
-        // `d2/` — same staging→prod identity break as `s2/` above.
-        return forward(
-          env.DEVICE_ROOMS,
-          `d2/${deviceId}`,
-          request,
-          auth.userId,
-          "/ws",
-          `?role=${role}&connId=${encodeURIComponent(connId)}`
-        );
+        return dialDeviceRoom(env, auth, request, url, deviceId);
       }
       if (parts[2] === "sidecar" && parts[3] && /^[a-z0-9-]{1,64}$/.test(parts[3])) {
         return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth.userId, `/sidecar/${parts[3]}`, "");

@@ -8,6 +8,10 @@ export interface Env {
   /** chat2 session rooms (`chat2/{chatId}`) — dumb authenticated log relays
    * replacing SessionRoom's loro-aware s2 rooms (docs/chat2-sync.md). */
   CHAT_ROOMS: DurableObjectNamespace;
+  /** Plugin signing keys and sign-in step-up tickets (`keys1`,
+   * key-directory.ts). Optional: unbound, /plugin-keys answers 503 and no
+   * dial is ever stamped. */
+  KEY_DIRECTORY?: DurableObjectNamespace<import("./key-directory").KeyDirectory>;
   BLOBS: R2Bucket;
   /** Release artifacts (headless tarballs, dmgs, latest.txt) served at
    * /releases/* for the curl-install flow. */
@@ -52,3 +56,9 @@ export const AUTH_USER_HEADER = "x-zeron-auth-user";
  * Worker; the SessionRoom DO sees this and skips its per-chat
  * claim-on-first-join ownership discipline for the room. */
 export const ROOM_KIND_HEADER = "x-zeron-room-kind";
+
+/** Header the Worker stamps on a device-room client dial whose calling device
+ * it verified (device-link.ts): a device that proved possession of its
+ * registered plugin key. DeviceRoom puts it on every frame that client relays
+ * (`fromDevice`). Same strip-then-stamp discipline. */
+export const CALLER_DEVICE_HEADER = "x-zeron-caller-device";

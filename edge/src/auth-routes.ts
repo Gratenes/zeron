@@ -15,6 +15,8 @@
  */
 import { bearerFromRequest, verifyToken } from "./auth";
 import type { Env } from "./env";
+import { keyDirectoryStub } from "./key-directory";
+import { MAX_LIVE_STEP_UPS, STEP_UP_TTL_MS, newStepUpToken, stepUpHash } from "./step-up";
 import { WorkOsAuthFailed, createOrg, exchange, listOrgs, refresh } from "./workos";
 
 const json = (value: unknown, status = 200): Response =>
@@ -36,6 +38,21 @@ const bodyJson = async <T>(request: Request): Promise<T | undefined> => {
   }
 };
 
+/** A new step-up ticket for `userId`, or undefined when the directory can't
+ * take one (logged without the user). */
+const mintStepUp = async (env: Env, userId: string): Promise<{ token: string; expiresAt: number } | undefined> => {
+  const directory = keyDirectoryStub(env);
+  if (!directory) return undefined;
+  const token = newStepUpToken();
+  try {
+    const expiresAt = await directory.issueStepUp(userId, (await stepUpHash(token))!, STEP_UP_TTL_MS, MAX_LIVE_STEP_UPS);
+    return { token, expiresAt };
+  } catch (e) {
+    console.warn("auth/exchange: minting a step-up failed", e instanceof Error ? e.name : "error");
+    return undefined;
+  }
+};
+
 /** Handle an /auth/* route; undefined means "not an auth route". */
 export const handleAuthRoute = async (
   request: Request,
@@ -50,11 +67,16 @@ export const handleAuthRoute = async (
     if (!apiKey) return notConfigured();
     const body = await bodyJson<{ code?: string }>(request);
     if (typeof body?.code !== "string") return json({ error: "missing code" }, 400);
+    let exchanged: Awaited<ReturnType<typeof exchange>>;
     try {
-      return json(await exchange(env, apiKey, body.code));
+      exchanged = await exchange(env, apiKey, body.code);
     } catch (e) {
       return authFailed(e);
     }
+    // A code comes only from an interactive sign-in: the one moment that
+    // earns a step-up ticket (step-up.ts). Sign-in itself never fails on it.
+    const stepUp = await mintStepUp(env, exchanged.user.id);
+    return json(stepUp ? { ...exchanged, stepUp } : exchanged);
   }
 
   if (parts[1] === "refresh" && parts.length === 2 && request.method === "POST") {

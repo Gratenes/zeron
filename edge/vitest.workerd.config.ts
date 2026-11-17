@@ -24,8 +24,10 @@ export default defineConfig({
           TEST_LOG: { className: "TestLogRoom", useSQLite: true },
           CHAT_ROOMS: { className: "ChatRoom", useSQLite: true },
           PREVIEW_ROOMS: { className: "PreviewRoom", useSQLite: true },
-          REGISTRY_ROOMS: { className: "RegistryRoom", useSQLite: true }
-        }
+          REGISTRY_ROOMS: { className: "RegistryRoom", useSQLite: true },
+          KEY_DIRECTORY: { className: "KeyDirectory", useSQLite: true }
+        },
+        bindings: { AUTH_MODE: "dev", WORKOS_CLIENT_ID: "test-only" }
       }
     })
   ],
