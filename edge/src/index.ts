@@ -39,6 +39,7 @@
 import { authenticate } from "./auth";
 import { chatRoute } from "./chat-route";
 import { handleAuthRoute } from "./auth-routes";
+import { handleProfileRoute } from "./profile-routes";
 import type { Env } from "./env";
 import { dialDeviceRoom } from "./device-link";
 import { forward } from "./forward";
@@ -131,6 +132,8 @@ export default {
     //    access token yet; the org routes verify the bearer themselves) ─────
     const authRouted = await handleAuthRoute(request, env, url);
     if (authRouted) return authRouted;
+    const profileRouted = await handleProfileRoute(request, env, url);
+    if (profileRouted) return profileRouted;
 
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
