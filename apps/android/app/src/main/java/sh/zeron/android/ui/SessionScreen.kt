@@ -11,11 +11,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.animateColorAsState
 import sh.zeron.android.design.ZIcon
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import sh.zeron.android.design.ZIcons
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -115,8 +117,6 @@ fun SessionScreen(
     onOpenBilling: () -> Unit = {},
     /** Companions open beside the session (the large-screen inspector) instead of over it. */
     onShowCompanions: ((CompanionSection?) -> Unit)? = null,
-    /** Phones: the header's leading button opens chat history (back is the system gesture or a swipe left). */
-    onOpenHistory: (() -> Unit)? = null,
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
@@ -225,14 +225,6 @@ fun SessionScreen(
     val cloudOutOfCredits = isCloud && model.cloud.outOfCredits
     var nudges by remember { mutableIntStateOf(0) }
     LaunchedEffect(isCloud) { if (isCloud && model.cloud.info == null) model.cloud.refresh() }
-    // The agent's logins on the chat's computer: the composer's usage pill and quick switcher.
-    val harness = row?.harness ?: "claude-code"
-    // Not until the row says which agent and computer: no pill for a guessed agent or a Cloud chat.
-    val accounts = rememberAccountUsage(core, composer.host.deviceId, harness, enabled = row != null && !row.isCloud)
-    val signsIn = remember(harness) { uniffi.zeron_core.agentLoginRules(harness).signsIn }
-    fun openAccounts() {
-        signInTarget(model, chatId)?.let { onOpenAccounts(it, false) }
-    }
     val companions = rememberCompanions(model, chatId, includeSideChats = parentId == null)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
@@ -280,9 +272,15 @@ fun SessionScreen(
     var overflow by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
-    // The header sits on the page, as on New session: no band of its own.
-    // The transcript fades out under it once scrolled, and ends where the
-    // composer begins (nothing streams behind it).
+    // Flat Material chrome: the header sits on the page and takes the
+    // container tone once the transcript scrolls under it; the transcript
+    // ends where the composer begins (nothing streams behind it).
+    val scrolled by remember { derivedStateOf { transcript.offset > 1f } }
+    val headerColor by animateColorAsState(
+        if (scrolled) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.background,
+        MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "header",
+    )
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Surface(color = headerColor) {
             Row(
@@ -314,53 +312,32 @@ fun SessionScreen(
                 ) {
                     TonalCircleButton(ZIcons.Companions, "Agents, side chats and terminals", onClick = { onShowCompanions?.invoke(null) ?: run { showCompanions = true } }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                 }
-            },
-        ) {
-            // The session has its own composer; the call stays a tap away up here.
-            if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                sh.zeron.android.voice.VoiceHeaderButton(
-                    model.voice,
-                    onOpenStage = onOpenVoice,
-                    onOpenSettings = onVoiceSettings,
-                    size = PageTopBarButton,
-                    container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                )
-            }
-            // Agents, side chats and terminals; a badge while agents work.
-            androidx.compose.material3.BadgedBox(
-                badge = {
-                    if (companions.runningAgents > 0) {
-                        androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${companions.runningAgents}") }
-                    }
-                },
-            ) {
-                TonalCircleButton(ZIcons.Companions, "Agents, side chats and terminals", onClick = { onShowCompanions?.invoke(null) ?: run { showCompanions = true } }, size = PageTopBarButton)
-            }
-            Box {
-                TonalCircleButton(ZIcons.More, "More", onClick = { overflow = true }, size = PageTopBarButton)
-                GroupedActionMenu(
-                    overflow,
-                    { overflow = false },
-                    listOf(
+                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                Box {
+                    TonalCircleButton(ZIcons.More, "More", onClick = { overflow = true }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
+                    GroupedActionMenu(
+                        overflow,
+                        { overflow = false },
                         listOf(
-                            MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
-                            MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
-                            MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
+                            listOf(
+                                MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
+                                MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
+                                MenuAction("Terminal", ZIcons.Terminal) { openTerminal() },
+                            ),
+                            listOfNotNull(
+                                row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
+                                MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
+                                row?.let {
+                                    MenuAction("Archive", ZIcons.Archive) {
+                                        model.archive(chatId)
+                                        onBack()
+                                    }
+                                },
+                            ),
+                            listOfNotNull(row?.let { MenuAction("Delete", ZIcons.Delete, destructive = true) { confirmDelete = true } }),
                         ),
-                        listOfNotNull(
-                            row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
-                            MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
-                            if (signsIn) MenuAction("Accounts & usage", ZIcons.Key) { openAccounts() } else null,
-                            row?.let {
-                                MenuAction("Archive", ZIcons.Archive) {
-                                    model.archive(chatId)
-                                    onBack()
-                                }
-                            },
-                        ),
-                        listOfNotNull(row?.let { MenuAction("Delete", ZIcons.Delete, destructive = true) { confirmDelete = true } }),
-                    ),
-                )
+                    )
+                }
             }
         }
         // The transcript runs on under the chips and composer and fades out
@@ -370,7 +347,6 @@ fun SessionScreen(
             var stack by remember { mutableStateOf(0.dp) }
             LaunchedEffect(stack) { transcript.bottomInset = stack.value + 12f }
             Transcript(transcript, actions, Modifier.fillMaxSize())
-            TopEdgeFade { transcript.offset }
             // Why a transcript with nothing in it has nothing in it.
             androidx.compose.animation.Crossfade(
                 EmptyNotice.of(composer.transcriptLoad),
@@ -422,17 +398,11 @@ fun SessionScreen(
                 if (input != null) {
                     QuestionPanel(input) { answers -> runCatching { handle.respondInput(input.requestId, answers) } }
                 } else {
-                    Composer(
-                        model, core, handle, composer, row, transcript, draft,
-                        openModelPicker = openPicker,
-                        beforeSend = {
-                            // Out of credits, a Cloud send can't wake its machine: say so instead of a send that never lands.
-                            if (cloudOutOfCredits) nudges++
-                            !cloudOutOfCredits
-                        },
-                        accounts = accounts,
-                        onManageAccounts = ::openAccounts,
-                    )
+                    Composer(model, core, handle, composer, row, transcript, draft, openModelPicker = openPicker, beforeSend = {
+                        // Out of credits, a Cloud send can't wake its machine: say so instead of a send that never lands.
+                        if (cloudOutOfCredits) nudges++
+                        !cloudOutOfCredits
+                    })
                 }
             }
         }
