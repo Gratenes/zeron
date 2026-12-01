@@ -222,7 +222,6 @@ private fun MainNav(model: AppModel) {
             onOpenAccounts = { target, signIn -> nav.navigate(Routes.accounts(target.encode(), signIn)) },
             onOpenBilling = { if (wide) shell.settings = Routes.BILLING else nav.navigate(Routes.BILLING) },
             onShowCompanions = if (beside) ({ section -> shell.toggleCompanions(id, section) }) else null,
-            onOpenHistory = if (beside) null else openHistory,
         )
     }
 
