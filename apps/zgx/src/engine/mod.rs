@@ -100,6 +100,8 @@ pub struct Engine {
     signed_in: Cell<bool>,
     /// A restart asked of this connection's engine (once each).
     restarting: Cell<bool>,
+    /// Said once that a sign-in can't start the engine again here.
+    said_no_restart: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
     /// An engine has answered in this run.
     answered: Cell<bool>,
@@ -179,6 +181,7 @@ impl Engine {
             scope: RefCell::default(),
             signed_in: Cell::new(false),
             restarting: Cell::new(false),
+            said_no_restart: Cell::new(false),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -342,7 +345,15 @@ impl Engine {
             return;
         }
         // (Not an engine this app can't start again: the desktop app's.)
+        // Said, as this is the one way a sign-in leaves the local workspace
+        // in place without a word in the log.
         if !self.config.as_ref().is_ok_and(|c| c.may_restart()) {
+            if !self.said_no_restart.replace(true) {
+                eprintln!(
+                    "zeron-zgx: engine: signed in on a local workspace, but this app can't start the engine again; \
+                     its chats stay local until it restarts"
+                );
+            }
             return;
         }
         let Some(rpc) = self.rpc.borrow().clone() else {
