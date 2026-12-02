@@ -449,7 +449,7 @@ id = "zgx-windows-tray"
 title = "zgx on Windows: closing the window keeps Zeron in the notification area (tray icon, Reopen, a close-to-tray setting); a non-beta build is one Zeron a session too (sh.zeron.zgx)"
 owner = "zgx tabs + multi-window + Windows tray (cf305aba)"
 branch = "zgx-windows-tray"
-commits = ["d1832edfe", "4b51af414"]
+commits = ["d1832edfe", "4b51af414", "573df5444"]
 markers = [
   ["apps/zgx/src/tray/win32.rs", '.'],
   ["apps/zgx/src/tray.rs", 'pub fn reopen'],
@@ -494,3 +494,16 @@ markers = [
   ["apps/zgx/src/main.rs", 'limits\(script_limits\(\)\)'],
 ]
 rust = [["zeron-zgx", "a_window_s_load_budget_is_five_seconds"]]
+
+[[feature]]
+id = "zgx-borrowed-engine-signin"
+title = "zgx: a borrowed engine with a binary this app can start again is restarted on a sign-in (the laptop's baked engine), and a skipped restart is logged"
+owner = "Zeron Management (8a6897a4)"
+branch = "zgx-borrowed-engine-follows-signin"
+commits = ["cbdce4eea"]
+markers = [
+  ["apps/zgx/src/engine/manager.rs", 'self\.borrowed \|\| self\.bin\.is_some\(\)'],
+  ["apps/zgx/src/engine/mod.rs", 'said_no_restart'],
+  ["apps/zgx/src/engine/manager.rs", 'baked\.borrowed\(\) && baked\.starts_engine\(\) && baked\.may_restart\(\)'],
+]
+rust = [["zeron-zgx", "a_development_build_refuses_the_production_engine"]]
