@@ -446,14 +446,15 @@ markers = [["crates/mcp/src/zeron.rs", 'ambiguous']]
 
 [[feature]]
 id = "zgx-windows-tray"
-title = "zgx on Windows: closing the window keeps Zeron in the notification area (tray icon, Reopen, a close-to-tray setting)"
+title = "zgx on Windows: closing the window keeps Zeron in the notification area (tray icon, Reopen, a close-to-tray setting); a non-beta build is one Zeron a session too (sh.zeron.zgx)"
 owner = "zgx tabs + multi-window + Windows tray (cf305aba)"
 branch = "zgx-windows-tray"
-commits = ["d1832edfe"]
+commits = ["d1832edfe", "4b51af414"]
 markers = [
   ["apps/zgx/src/tray/win32.rs", '.'],
   ["apps/zgx/src/tray.rs", 'pub fn reopen'],
   ["apps/zgx/src/main.rs", 'tray::install'],
+  ["apps/zgx/src/main.rs", 'sh\.zeron\.zgx'],
   ["apps/zgx/ui/screens/settings/prefs.luau", 'close_to_tray'],
 ]
 
