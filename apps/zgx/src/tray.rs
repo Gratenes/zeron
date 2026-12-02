@@ -32,8 +32,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let (window, windows) = (cx.window.clone(), cx.windows.clone());
     let shows = window.clone();
     let Some(icon) = win32::Icon::new(move |chosen| match chosen {
-        win32::Chosen::Show => show(&shows),
-        win32::Chosen::Quit => windows.quit(),
+        win32::Chosen::Show => {
+            eprintln!("zeron-zgx: tray: Show Zeron");
+            show(&shows);
+        }
+        win32::Chosen::Quit => {
+            eprintln!("zeron-zgx: tray: Quit Zeron");
+            windows.quit();
+        }
     }) else {
         eprintln!("zeron-zgx: no notification area icon: closing the window quits");
         return;
@@ -56,8 +62,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let follows = Rc::downgrade(&icon);
     let effect = cx.ui.runtime.effect(move || {
         let on = on.get().truthy();
-        if let Some(icon) = follows.upgrade() {
+        if let Some(icon) = follows.upgrade()
+            && icon.shown() != on
+        {
             icon.set_shown(on);
+            eprintln!("zeron-zgx: tray: icon {}", if on { "shown" } else { "removed" });
         }
     });
     let hides = Rc::downgrade(&icon);
@@ -65,9 +74,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     cx.on_close_requested(move || {
         // In the notification area: hidden, to come back from there.
         if hides.upgrade().is_some_and(|icon| icon.shown()) {
+            eprintln!("zeron-zgx: tray: close asked: the window hidden in the notification area");
             hidden.set_visible(false);
             return false;
         }
+        eprintln!("zeron-zgx: tray: close asked: closing");
         true
     });
     let keep = RefCell::new(Some((icon, effect)));
@@ -99,7 +110,10 @@ pub fn reopen() {
     #[cfg(windows)]
     MAIN.with(|main| {
         if let Some(window) = &*main.borrow() {
+            eprintln!("zeron-zgx: launched again: the main window shown");
             show(window);
+        } else {
+            eprintln!("zeron-zgx: launched again: no main window to show");
         }
     });
 }
