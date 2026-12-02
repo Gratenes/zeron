@@ -48,6 +48,7 @@ mod desktop_blur;
 mod engine;
 mod engine_update;
 mod editor_menu;
+mod errors;
 mod favicons;
 mod files;
 mod fonts;
@@ -306,6 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             zeron_cli::Launch::Appshot => return Err("Appshots from the command line aren't in this app yet".into()),
         }
     }
+    errors::init();
     let mut screen = Screen::Intro;
     let mut asked_for_intro = false;
     let mut inspect = false;
@@ -720,6 +722,14 @@ fn finished_in_zeron_app() -> bool {
         .is_some_and(|settings| settings["onboardingCompleted"].as_bool() == Some(true))
 }
 
+/// How long a window's scripts get to load; zgx's 500 ms is too short for
+/// `app.luau` on a slow machine (#1561).
+const LOAD_BUDGET: Duration = Duration::from_secs(5);
+
+fn script_limits() -> zgx_script::Limits {
+    zgx_script::Limits { load: LOAD_BUDGET, ..Default::default() }
+}
+
 /// A host for the script `entry` under `ui/`, with what every window gives
 /// its scripts.
 fn script_host(cx: &mut WindowContext, entry: &str) -> ScriptHost {
@@ -728,21 +738,6 @@ fn script_host(cx: &mut WindowContext, entry: &str) -> ScriptHost {
 
 /// `script_host`, its script at `path` (the main window's, in its template's
 /// folder).
-/// How long a window's scripts may take to load (`Limits::load`): the whole
-/// interface is one load, `app.luau` requiring some 250 modules (compiled as
-/// it goes, the window's plugins' too), and zgx's own budget, 500 ms of CPU
-/// in a release build, is one script's. On a slower Windows laptop that load
-/// ran past it on every launch, each time at another module, and the reload
-/// that brings the plugins in (and its retries) did too: a window with no
-/// plugins, or none at all (zeronsh/zeron#1472). A debug build's budget, 5 s,
-/// still stops a script that never ends. Each call's budget stays zgx's.
-const LOAD_BUDGET: Duration = Duration::from_secs(5);
-
-fn window_limits() -> zgx_script::Limits {
-    let limits = zgx_script::Limits::default();
-    zgx_script::Limits { load: limits.load.max(LOAD_BUDGET), ..limits }
-}
-
 fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptHost {
     // Zeron's design system, lent to the window's plugins (`@ds`).
     let lent = path.clone();
@@ -750,9 +745,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // use rather than Luau's double: its rows' nodes, which the collector
     // can't see the size of, go sooner (zgx #1837, the carry it replaces).
     let host = plugins::lend_design_system(
-        ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150).limits(window_limits()),
+        ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150).limits(script_limits()),
         &lent,
     );
+    errors::attach_host(&host, entry);
     // The network, for `ui.fetch` and remote images: the app's scripts, and
     // plugins granted "network" (zgx's own transport; a plugin without the
     // grant reaches none).
@@ -1481,7 +1477,7 @@ mod load_budget_tests {
     /// stands, and each call keeps zgx's own.
     #[test]
     fn a_window_s_load_budget_is_five_seconds_and_its_calls_zgx_s() {
-        let (ours, theirs) = (super::window_limits(), zgx_script::Limits::default());
+        let (ours, theirs) = (super::script_limits(), zgx_script::Limits::default());
         assert!(ours.load >= std::time::Duration::from_secs(5), "{:?}", ours.load);
         assert_eq!(ours.call, theirs.call);
         assert_eq!((ours.memory, ours.plugin_memory), (theirs.memory, theirs.plugin_memory));
