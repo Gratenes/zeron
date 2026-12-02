@@ -349,9 +349,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // The Zeron app's links (`zeron://`: a clicked banner, a chat's link),
     // delivered to the app as Zeron.app's are (src/links.rs).
-    if cfg!(feature = "beta") {
+    // One Zeron a session: launched again, it hands the running one its links
+    // or asks it to come forward (`ApplicationEvent::Reopen`) and steps aside.
+    // The beta's is the Zeron app's. On Windows a build without it is one too,
+    // under an id of its own (it never hands off to an installed beta): its
+    // window can be hidden in the notification area (src/tray.rs), and a
+    // second launch was a second Zeron, the hidden one left where it was.
+    // (Not a development launch: a fixture, the gallery.)
+    let single = if cfg!(feature = "beta") {
+        Some("sh.zeron.app")
+    } else if cfg!(windows) && matches!(screen, Screen::Intro | Screen::Onboarding | Screen::Main) {
+        Some("sh.zeron.zgx")
+    } else {
+        None
+    };
+    if let Some(id) = single {
         application = application
-            .application_id("sh.zeron.app")?
+            .application_id(id)?
             .on_application_event(|event, _| {
                 match event {
                     zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
