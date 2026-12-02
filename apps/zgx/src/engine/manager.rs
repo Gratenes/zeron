@@ -117,7 +117,8 @@ pub struct Config {
     /// bundle by itself.
     managed: bool,
     /// On the default port (`ZERON_ZGX_ALLOW_DEFAULT_PORT`): a dev desktop
-    /// app's engine, used and perhaps started, never stopped.
+    /// app's engine, used and perhaps started, stopped only to follow the
+    /// session when this app can start it again (`may_restart`).
     borrowed: bool,
 }
 
@@ -278,9 +279,9 @@ impl Config {
         // engine on the default port, for a dev desktop build whose engine
         // (separate data dir, its own edge) listens there. It starts one there
         // only from an engine binary it was given (or found serving there
-        // before), never the checkout's, and never stops one to follow its
-        // session: the engine is the desktop app's. It opens only that port:
-        // 27655 and the production data dirs stay refused.
+        // before), never the checkout's, and stops one to follow its session
+        // only when it can start it again from that binary. It opens only
+        // that port: 27655 and the production data dirs stay refused.
         let allow_default = var("ZERON_ZGX_ALLOW_DEFAULT_PORT").as_deref() == Some("1");
         if var("ZERON_ZGX_ENGINE_PRODUCTION").as_deref() != Some("1") {
             if PRODUCTION_PORTS.contains(&port) && !(allow_default && port == zeron_cli::DEFAULT_IPC_PORT) {
@@ -320,9 +321,13 @@ impl Config {
     }
 
     /// Whether this app may stop the engine to start it again: only one it
-    /// could start itself.
+    /// could start itself. A borrowed engine counts when this app was given
+    /// the binary to start there (a double-click dev build's baked engine):
+    /// left alone, an engine that opened the local workspace signed out
+    /// would outlive a sign-in, and the account's chats would look empty
+    /// until it was killed by hand.
     pub fn may_restart(&self) -> bool {
-        self.managed || (self.spawn && !self.borrowed)
+        self.managed || (self.spawn && (!self.borrowed || self.bin.is_some()))
     }
 
     pub fn describe(&self) -> String {
@@ -632,12 +637,13 @@ mod tests {
         let home = Path::new("/Users/someone");
         let edge = "https://staging.zeron.sh";
         assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
-        // Allowed explicitly: used as it is, never started or stopped there.
+        // Allowed explicitly, with nothing to start: used as it is, never
+        // started or stopped there.
         let borrowed = config_of(&[("ZERON_ZGX_ENGINE_PORT", "27654"), ("ZERON_ZGX_ALLOW_DEFAULT_PORT", "1")], home, None, edge).unwrap();
         assert_eq!(borrowed.port, 27654);
         assert!(borrowed.startable().is_none() && !borrowed.may_restart() && !borrowed.starts_engine());
         // Given a desktop app's exe: it starts that app's engine there when
-        // nothing answers, but still never stops or replaces one.
+        // nothing answers, but never replaces one with a newer build.
         let app = Path::new(r"C:\Users\someone\Downloads\zeron-android-mine-e3ba6407.exe");
         let with_app = config_of(
             &[("ZERON_ZGX_ENGINE_PORT", "27654"), ("ZERON_ZGX_ALLOW_DEFAULT_PORT", "1"), ("ZERON_ZGX_ENGINE_BIN", app.to_str().unwrap())],
@@ -647,7 +653,10 @@ mod tests {
         )
         .unwrap();
         assert!(with_app.starts_engine() && with_app.borrowed());
-        assert!(with_app.startable().is_none() && !with_app.may_restart());
+        assert!(with_app.startable().is_none());
+        // It follows a sign-in, though: an engine it can start again is
+        // stopped and started on the signed-in account's workspace.
+        assert!(with_app.may_restart());
         // ZERON_ZGX_ENGINE_SPAWN=0 still keeps it from starting one.
         let never = config_of(
             &[("ZERON_ZGX_ENGINE_PORT", "27654"), ("ZERON_ZGX_ALLOW_DEFAULT_PORT", "1"), ("ZERON_ZGX_ENGINE_BIN", app.to_str().unwrap()), ("ZERON_ZGX_ENGINE_SPAWN", "0")],
@@ -656,7 +665,21 @@ mod tests {
             edge,
         )
         .unwrap();
-        assert!(!never.starts_engine());
+        assert!(!never.starts_engine() && !never.may_restart());
+        // A double-click dev build's baked engine (the laptop's): it started
+        // the engine signed out, so it starts it again on a sign-in.
+        let baked = config_of(
+            &[
+                ("ZERON_ZGX_ENGINE_PORT", "27654"),
+                ("ZERON_ZGX_ALLOW_DEFAULT_PORT", "1"),
+                ("ZERON_ZGX_ENGINE_BIN", r"C:\Users\someone\AppData\Local\Programs\Zeron\zeron-engine.exe"),
+            ],
+            home,
+            None,
+            edge,
+        )
+        .unwrap();
+        assert!(baked.borrowed() && baked.starts_engine() && baked.may_restart());
         assert!(is_app_binary(app) && !is_app_binary(Path::new("/x/zeron-engine")) && !is_app_binary(Path::new("/x/Zeron Engine")));
         assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27654"), ("ZERON_ZGX_ALLOW_DEFAULT_PORT", "1"), ("ZERON_ZGX_ENGINE_DATA", "~/.zeron")], home, None, edge).is_err());
         // It opens 27654 alone: v3's port stays refused.
