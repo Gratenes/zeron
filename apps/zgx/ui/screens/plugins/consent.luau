@@ -30,7 +30,6 @@ local words = require("@screens/plugins/words")
 
 local M = {}
 
--- How long a sheet shows before Allow takes a click.
 M.ARM_MS = 800
 
 local consent = ui.shared("consent", { busy = false } :: any)
@@ -43,8 +42,6 @@ local function busy(): boolean
 	return consent:get().busy == true
 end
 
--- A version as a version reads (`1.2.0`, `0.3.0-beta.1`), else nothing:
--- never words that could pass for a badge of Zeron's.
 local function version(it: any): string?
 	local v = it.version
 	if type(v) ~= "string" or #v == 0 or #v > 32 or not string.match(v, "^[%w%.%+%-]+$") then
@@ -53,7 +50,6 @@ local function version(it: any): string?
 	return v
 end
 
--- What it names, as written: each on a line of its own, in the code face.
 local function literal(list: { string }?): Node?
 	if not list or #list == 0 then
 		return nil
@@ -72,8 +68,6 @@ local function literal(list: { string }?): Node?
 	return ui.column { w_full = true, gap = "$zeron.space.hair", table.unpack(rows) }
 end
 
--- Named things with their own words: a tool's name, and what it tells
--- your agents.
 local function named(list: { words.Item }?): Node?
 	if not list or #list == 0 then
 		return nil
@@ -92,7 +86,6 @@ local function named(list: { words.Item }?): Node?
 	return ui.column { w_full = true, gap = "$space.2", table.unpack(rows) }
 end
 
--- One ask: its glyph, its line, the line under it, and what it names.
 local function line(l: words.Line): Node
 	return ui.row {
 		w_full = true,
@@ -107,7 +100,6 @@ local function line(l: words.Line): Node
 			grow = 1,
 			min_w = 0,
 			gap = "$zeron.space.hair",
-			-- (Read as it's drawn: words.Line's words follow the locale.)
 			ui.text {
 				function(): string
 					return l.title
@@ -134,7 +126,6 @@ local function line(l: words.Line): Node
 	}
 end
 
--- A section of asks under its heading.
 local function section(heading: string | Message, lines: { words.Line }): Node
 	local list: { Node } = {}
 	for _, l in lines do
@@ -148,7 +139,6 @@ local function section(heading: string | Message, lines: { words.Line }): Node
 	}
 end
 
--- Who made it, as the signature says.
 local function author(it: any): Node
 	local kind = it.author and it.author.kind
 	if kind == "you" then
@@ -161,7 +151,6 @@ local function author(it: any): Node
 	return ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", icon = "danger-triangle" }
 end
 
--- (The host's reason as it gives it; else Zeron's words.)
 local function why_unknown(it: any): string | Message
 	local reason = it.author and it.author.reason
 	if it.status == "tampered" then
@@ -171,8 +160,6 @@ local function why_unknown(it: any): string | Message
 	return reason or (if where then ui.t("plugins.consent.unverified_why_from", { where = where }) else ui.t("plugins.consent.unverified_why"))
 end
 
--- What it asks, as of this plugin's state: all of it for a new one, what's
--- new for one asking again.
 local function asked(it: any): { string }
 	if it.ask and #it.ask > 0 then
 		return it.ask
@@ -180,11 +167,8 @@ local function asked(it: any): { string }
 	return it.permissions or {}
 end
 
--- One plugin's sheet: what it asks, scrolling, above your answer.
 local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Node
 	local it, elsewhere = props.it, props.elsewhere
-	-- Allow takes a click once the sheet has shown a moment; "It's mine"
-	-- asks once more, in place of the answers.
 	local armed = ui.use_state(false)
 	local claiming = ui.use_state(false)
 	local detailed = ui.use_state(false)
@@ -260,8 +244,6 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 			end,
 			ui.t("plugins.consent.not_now"),
 		},
-		-- (Another device's is allowed there, from here: that device's
-		-- engine takes it, for that device alone. Never a tampered one.)
 		if it.status == "tampered" then nil else ds.Button {
 			id = "consent-allow",
 			tone = "primary",
@@ -368,8 +350,6 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 					else nil,
 				if #grew > 0 then section(ui.t("plugins.consent.grew"), grew) else nil,
 				asks,
-				-- What of Zeron's interface it reaches, exactly: quiet, folded
-				-- away, never an ask of its own.
 				if #details > 0
 					then ui.column {
 						w_full = true,
@@ -420,7 +400,6 @@ local Sheet = ui.component(function(props: { it: any, elsewhere: string? }): Nod
 						wrap = true,
 					}
 					else nil,
-				-- (With the warning, never beside Allow.)
 				if claimable
 					then ui.row {
 						ui.show(function(): boolean
@@ -466,7 +445,6 @@ local function body(key: string): Node
 	if key == "none" then
 		return ds.EmptyState { icon = "check-circle", title = ui.t("plugins.consent.nothing"), size = "sm" }
 	end
-	-- Another device's: its lines say where it runs.
 	local elsewhere = consent:peek().device_name
 	if type(elsewhere) ~= "string" or elsewhere == "" then
 		elsewhere = nil
@@ -480,12 +458,7 @@ function M.View(): Node
 		w_full = true,
 		h_full = true,
 		p = "$space.6",
-		-- (Its window's title bar, with the window's buttons, above.)
 		pt = "$space.7",
-		-- One plugin's sheet, swapped for the next one's (or none): keyed
-		-- by which plugin and what it asks, so it's built again only when
-		-- there's something new to read. (The sheet is read once, as a
-		-- whole: a decision is made on what was shown.)
 		ui.presence(function(): string
 			local it = item()
 			if not it then

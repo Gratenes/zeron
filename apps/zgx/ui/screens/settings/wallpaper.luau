@@ -24,8 +24,6 @@ local host = require("@app/screens/settings/host")
 
 local M = {}
 
--- Zeron's effects as a select (Appearance's over your picture, and on a
--- plugin's settings page over its wallpaper).
 function M.EffectSelect(value: State<string>): Node
 	return ds.Select {
 		value = value,
@@ -41,7 +39,6 @@ function M.EffectSelect(value: State<string>): Node
 	}
 end
 
--- What went wrong ("" nothing: else its message's key).
 M.problem = ui.state("wallpaper_problem", "")
 function M.problem_text(): string
 	local key = M.problem:get()
@@ -180,8 +177,6 @@ function M.remove()
 	end
 end
 
--- The Adjust dialog: open, and where the picture stands while it's moved
--- (kept only on Done).
 M.adjusting = ui.state("wallpaper_adjusting", false)
 M.draft = ui.state("wallpaper_adjust_draft", { x = 0.5, y = 0.5, zoom = 1 })
 

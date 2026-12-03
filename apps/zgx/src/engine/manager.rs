@@ -65,17 +65,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The production engine's data dirs, relative to home: today's and the one
-/// it was renamed from in 0.2.0.
 const PRODUCTION_DATA: &[&str] = &[".zeron", ".comet-native"];
 
-/// The ports the production engine serves: Zeron's, and the one Zeron v3's
-/// Windows install serves beside it.
 const PRODUCTION_PORTS: &[u16] = &[zeron_cli::DEFAULT_IPC_PORT, 27655];
 
-/// The production engine's data dirs: [`PRODUCTION_DATA`] under home, and on
-/// Windows where zeron_cli puts it there (%LOCALAPPDATA%\Zeron, which no
-/// HOME moves).
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
     if cfg!(windows) {
@@ -90,7 +83,6 @@ const STAGING_DATA: &str = ".zeron-staging";
 
 const BETA: bool = cfg!(feature = "beta");
 
-/// The soonest a second engine is started after the first.
 const SPAWN_SPACING: Duration = Duration::from_secs(10);
 /// The same for a desktop app's engine: it may wait on its data dir's lock
 /// (a predecessor draining) before it answers, so a second one isn't started
@@ -108,13 +100,9 @@ pub struct Config {
     bin: Option<PathBuf>,
     home: Option<PathBuf>,
     spawn: bool,
-    /// What the engine signs in against: `src/auth.rs`'s.
     edge: String,
     client: String,
     callback_port: u16,
-    /// Zeron.app's engine, managed as Zeron.app manages it (the beta): its
-    /// bundle's, started through crates/launch; it restarts into a newer
-    /// bundle by itself.
     managed: bool,
     /// On the default port (`ZERON_ZGX_ALLOW_DEFAULT_PORT`): a dev desktop
     /// app's engine, used and perhaps started, stopped only to follow the
@@ -122,12 +110,8 @@ pub struct Config {
     borrowed: bool,
 }
 
-/// Why no engine can be used.
 pub type Refusal = String;
 
-/// The file in an engine's data dir holding the build of the engine this
-/// app started there last (`zeron-engine --build-id`): an engine reporting
-/// that build is one this app started.
 const STARTED: &str = "zgx-started-build";
 
 impl Config {
@@ -150,15 +134,11 @@ impl Config {
         self.borrowed
     }
 
-    /// Whether this is Zeron.app's engine, which follows its bundle by
-    /// itself (no "older than the one on disk" of this app's to judge).
     pub fn follows_bundle(&self) -> bool {
         self.managed
     }
 }
 
-/// Which build `bin` is (`zeron-engine --build-id`), if it says; an engine
-/// from before build ids doesn't.
 pub fn build_of(bin: &Path) -> Option<String> {
     let out = std::process::Command::new(bin)
         .arg("--build-id")
@@ -170,7 +150,6 @@ pub fn build_of(bin: &Path) -> Option<String> {
     (out.status.success() && !id.is_empty() && !id.contains(' ')).then_some(id)
 }
 
-/// The build of the engine this app last started with `config`'s data.
 pub fn started_build(config: &Config) -> Option<String> {
     let id = std::fs::read_to_string(config.data_dir.join(STARTED)).ok()?;
     let id = id.trim();
@@ -178,8 +157,6 @@ pub fn started_build(config: &Config) -> Option<String> {
 }
 
 impl Config {
-    /// From the environment, for the account's edge, sign-in client and
-    /// callback port.
     pub fn from_env(edge: &str, client: &str, callback_port: u16) -> Result<Self, Refusal> {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
         // The engine to start: the environment's, else the desktop app whose
@@ -219,7 +196,6 @@ impl Config {
         }
     }
 
-    /// The beta's: Zeron.app's engine, resolved as Zeron.app resolves it.
     fn zeron_app(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
@@ -257,7 +233,6 @@ impl Config {
         })
     }
 
-    /// A development build's: a staging engine, never production's.
     fn staging(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
@@ -396,22 +371,14 @@ impl Spawner {
         Self { last: None, said_missing: false, said_held: false }
     }
 
-    /// Whether the last look found another engine holding the data dir.
     pub fn held(&self) -> bool {
         self.said_held
     }
 
-    /// Whether an engine this app started is likely still coming up: started
-    /// less than [`SPAWN_SPACING`] ago, so it's dialled again soon rather
-    /// than less and less often.
     pub fn starting(&self) -> bool {
         self.last.is_some_and(|at| at.elapsed() < SPAWN_SPACING)
     }
 
-    /// Nothing answers on the port: start an engine, if this app may and
-    /// it's been long enough since the last. Whether one was started. An
-    /// engine that holds the data dir without serving yet is on its way in or
-    /// out: none is started beside it, and one follows once it has let go.
     pub fn start_if_due(&mut self, config: &Config) -> bool {
         let app = !config.managed && config.bin.as_deref().is_some_and(is_app_binary);
         let spacing = if app { APP_SPAWN_SPACING } else { SPAWN_SPACING };
@@ -443,10 +410,6 @@ impl Spawner {
         }
         self.said_held = false;
         self.last = Some(Instant::now());
-        // Started on a thread of its own: creating the process waits for the
-        // system to map (and Windows' antivirus to scan) the engine's
-        // executable, a few hundred milliseconds the first time a new
-        // version runs, which the window's first frame shouldn't wait for.
         let (config, bin) = (config.clone(), bin.clone());
         let started = std::thread::Builder::new().name("engine-start".into()).spawn(move || {
             let started = if config.managed {
@@ -470,7 +433,6 @@ impl Spawner {
     }
 }
 
-/// Zeron.app's engine, started as Zeron.app starts it (crates/launch).
 fn launch(config: &Config) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let child = zeron_launch::launch(
@@ -519,9 +481,6 @@ fn spawn_app(config: &Config, bin: &Path) -> std::io::Result<()> {
 /// pipes), so this app closing leaves it running; it logs to its data dir.
 fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(&config.data_dir)?;
-    // Which build it is, kept (an engine that reports it is this app's), as
-    // its reaper asks below: off this thread, since asking runs the binary.
-    // Until then none is kept, so a check meanwhile reads it as not ours.
     let started = config.data_dir.join(STARTED);
     let _ = std::fs::remove_file(&started);
     let mut command = std::process::Command::new(bin);
@@ -531,13 +490,7 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env("ZERON_EDGE_URL", &config.edge)
         .env("ZERON_WORKOS_CLIENT_ID", &config.client)
         .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())
-        // Not the shipping app's: no app to open from a banner.
         .env_remove("ZERON_APP")
-        // Nor a chat's (this app run from a Zeron terminal): an engine that
-        // carries a chat's origin marker lends it to everything it runs, so
-        // the shipping engine's preview scan would probe its agents'
-        // sign-in callbacks (Gemini CLI's OAuth ends on the first stray
-        // request).
         .env_remove("ZERON_ORIGIN")
         .env_remove("ZERON_EDGE_TOKEN")
         .env_remove("ZERON_IPC_TOKEN")
@@ -566,7 +519,6 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         command.process_group(0);
     }
     let child = command.spawn()?;
-    // Its build kept, then it reaped when it exits, whenever that is.
     let bin = bin.to_path_buf();
     std::thread::spawn(move || {
         if let Some(id) = build_of(&bin) {
@@ -578,10 +530,6 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether the engine has to start again to follow its session: signed in
-/// (or choosing an organization) while its workspace is still the local
-/// one it opened signed out, unless this device keeps its chats local; or
-/// synced while it now keeps them local.
 pub fn needs_restart(scope: Option<&str>, signed_in: bool, keep_local: bool) -> bool {
     signed_in
         && match scope {
@@ -619,18 +567,13 @@ mod tests {
 
     #[test]
     fn keeping_chats_local_holds_a_signed_in_engine_local() {
-        // Signed in and kept local: the local workspace stays.
         assert!(!needs_restart(Some("local"), true, true));
-        // Kept local after it synced: back to the local workspace.
         assert!(needs_restart(Some("synced"), true, true));
-        // Signed out, it changes nothing.
         assert!(!needs_restart(Some("local"), false, true));
         assert!(!needs_restart(Some("development"), true, true));
         assert!(!needs_restart(None, true, true));
     }
 
-    /// A development build never touches the production engine: its port,
-    /// today's data dir or the one it was renamed from.
     #[cfg(not(feature = "beta"))]
     #[test]
     fn a_development_build_refuses_the_production_engine() {
@@ -687,10 +630,8 @@ mod tests {
         assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.zeron")], home, None, edge).is_err());
         assert!(config_of(&[("ZERON_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
         assert!(config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
-        // Asked for by name, it's allowed.
         let production = config_of(&[("ZERON_ZGX_ENGINE_PORT", "27655"), ("ZERON_ZGX_ENGINE_DATA", "~/.zeron"), ("ZERON_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
         assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".zeron")));
-        // Windows' own place for it, which no HOME moves.
         if cfg!(windows) {
             let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERON_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeron")];
             assert!(config_of(&local, home, None, edge).is_err());
@@ -702,8 +643,6 @@ mod tests {
         assert!(!staging.follows_bundle());
     }
 
-    /// The beta manages Zeron.app's own engine: its port and data, the
-    /// bundle's engine, production's edge and sign-in; never staging's.
     #[cfg(feature = "beta")]
     #[test]
     fn a_beta_build_manages_zeron_app_s_engine() {
@@ -720,20 +659,14 @@ mod tests {
         assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
         assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
         assert!(beta.follows_bundle());
-        // As Zeron.app: ZERON_DATA_DIR and ZERON_IPC_PORT move it; the
-        // development variables don't.
         let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
-        // Never staging's engine, nor another edge.
         assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[], home, Some(&exe), "https://staging.zeron.sh").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An engine holding the data dir is on its way in or out: no second one
-    /// is started beside it (it would only queue for the lock), and one is
-    /// started as soon as it lets go.
     #[cfg(unix)]
     #[test]
     fn no_engine_starts_while_one_holds_the_data_dir() {
@@ -763,9 +696,6 @@ mod tests {
         assert!(spawner.start_if_due(&config), "let go: started at once");
     }
 
-    /// A start returns at once (the process is made on a thread of its own),
-    /// and the engine it started counts as coming up until a second could
-    /// be started: one start, not two, however soon it's asked again.
     #[test]
     fn a_start_returns_at_once_and_is_coming_up_until_the_next_is_due() {
         let dir = tempfile::tempdir().unwrap();

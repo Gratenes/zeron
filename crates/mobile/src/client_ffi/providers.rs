@@ -1,14 +1,8 @@
-//! A computer's agents over FFI: which ones it offers and the CLI logins
-//! each runs on (`zeron_client::providers`) — the phone's Settings →
-//! Providers for a device picked in its switcher.
-
 use super::{CoreClient, CoreResult, HarnessInfo, on_runtime};
 
-/// One plan rate-limit window ("Session", "Week").
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct UsageWindowInfo {
     pub label: String,
-    /// 0.0…1.0 of the window used.
     pub used_fraction: f32,
     pub resets_at_ms: Option<i64>,
 }
@@ -16,22 +10,16 @@ pub struct UsageWindowInfo {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DeviceAccountInfo {
     pub id: String,
-    /// `claude-code` · `codex` · …
     pub harness: String,
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub plan_label: Option<String>,
     pub active: bool,
-    /// Can be switched to / removed (false for logins Zeron can't read).
     pub switchable: bool,
-    /// An API key rather than an account.
     pub api_key: bool,
     pub organization: Option<String>,
-    /// The upstream login of an agent that keeps one per model provider
-    /// (OpenCode's `openai`, …).
     pub provider: Option<String>,
     pub usage: Vec<UsageWindowInfo>,
-    /// Why usage couldn't be read ("Sign in again", "Rate limited …").
     pub usage_error: Option<String>,
     /// The computer reports rotation for this agent at all (an older
     /// engine, or an agent it doesn't list, doesn't: no Rotation section).
@@ -129,49 +117,36 @@ impl DeviceAccountInfo {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DeviceLoginInfo {
     pub login_id: String,
-    /// Empty when the page is only known later (a poll carries it).
     pub url: String,
     pub paste_code: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DeviceLoginPollInfo {
-    /// `pending` · `done` · `error`.
     pub status: String,
     pub message: Option<String>,
-    /// A page first known now, to open.
     pub url: Option<String>,
 }
 
-/// How an agent signs in, from the rules every platform's Providers follows.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AgentLoginRules {
-    /// The agent's display name ("Claude Code"); empty for one Zeron doesn't
-    /// sign in to.
     pub name: String,
-    /// The agent has accounts Zeron can sign in to at all.
     pub signs_in: bool,
-    /// Zeron switches between its accounts (not Hermes' own pool).
     pub switches: bool,
-    /// It holds one login: once connected there is nothing to add.
     pub keeps_one_login: bool,
     pub reports_usage: bool,
-    /// A standing note for an agent whose accounts work differently.
     pub note: Option<String>,
     pub options: Vec<LoginOptionInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct LoginOptionInfo {
-    /// The engine's `provider` (`None`: the agent's only login).
     pub provider: Option<String>,
     pub label: String,
-    /// The add row's title with no account yet, and with some.
     pub first_title: String,
     pub more_title: String,
 }
 
-/// [`AgentLoginRules`] for `harness` (`claude-code`, `codex`, …).
 #[uniffi::export]
 pub fn agent_login_rules(harness: String) -> AgentLoginRules {
     use zeron_proto::providers as rules;
@@ -232,7 +207,6 @@ fn accounts(snapshot: zeron_proto::AgentAccountsSnapshot) -> Vec<DeviceAccountIn
 
 #[uniffi::export]
 impl CoreClient {
-    /// Offer `harness` on `device_id` or not; the device's fresh catalog.
     pub async fn set_harness_enabled(
         &self,
         device_id: String,
@@ -249,7 +223,6 @@ impl CoreClient {
         .map(|list| list.into_iter().map(Into::into).collect())
     }
 
-    /// The CLI logins on `device_id`, every agent's.
     pub async fn device_agent_accounts(
         &self,
         device_id: String,
@@ -273,7 +246,6 @@ impl CoreClient {
             .map(accounts)
     }
 
-    /// Run `harness` on `account_id` from now on.
     pub async fn device_activate_account(
         &self,
         device_id: String,
@@ -356,7 +328,6 @@ impl CoreClient {
         })
     }
 
-    /// The code the sign-in page showed (Claude's paste fallback).
     pub async fn device_login_complete(
         &self,
         device_id: String,
@@ -377,7 +348,6 @@ impl CoreClient {
         self.client.device_login_cancel(&device_id, &login_id);
     }
 
-    /// Remove a saved login from `device_id`.
     pub async fn device_forget_account(
         &self,
         device_id: String,

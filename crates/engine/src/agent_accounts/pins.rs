@@ -40,28 +40,18 @@ use super::muse::OWN_LOGIN;
 use super::logins::{claude_mechanism, login_dir_usable};
 use super::{AccountsRunEnvironment, AgentAccounts, lock, now_ms, str_field, write_file_atomic};
 
-/// The run credential of a chat that runs on the live login.
 const LIVE: &str = "live";
-/// A pinned Claude run starts with at least this much left on its token
-/// (access tokens live ~8h; a turn running past expiry fails).
 const CLAUDE_REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
-/// A chat's cleared pin is remembered this long, so a session parked on the
-/// pinned account moves back to the live login.
 const CLEARED_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-/// `{data_dir}/agent-accounts/pins.json`.
 pub(super) const PINS_FILE: &str = "pins.json";
 
-/// What decides a chat's account for its first run (a plugin's
-/// `run.preparing` answer): the account it names, if any.
 pub type PinHook = Arc<dyn Fn(HarnessId, String) -> BoxFuture<'static, Option<String>> + Send + Sync>;
 
-/// A chat running on a saved account.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatPin {
     pub chat: String,
     pub harness: HarnessId,
     pub account: String,
-    /// Epoch millis it was pinned.
     pub since: i64,
     /// The person chose it in the chat's account picker (see
     /// [`AgentAccounts::pin_chat_account`]); plugins leave it be.
@@ -70,7 +60,6 @@ pub struct ChatPin {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct PinEntry {
-    /// `None`: the pin was taken back, and the chat runs on the live login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
     since: i64,
@@ -81,7 +70,6 @@ struct PinEntry {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct PinState {
-    /// chat id → harness → pin (a chat may change provider).
     #[serde(default)]
     chats: HashMap<String, HashMap<HarnessId, PinEntry>>,
 }
@@ -99,7 +87,6 @@ impl PinState {
     }
 }
 
-/// What a pinned chat's run gets.
 pub(crate) struct PinRun {
     pub env: BTreeMap<String, String>,
     pub credential: String,
@@ -111,7 +98,6 @@ fn fingerprint(prefix: &str, secret: &str) -> String {
     format!("{prefix}:{hex}")
 }
 
-/// Whether `harness` has a per-chat mechanism at all.
 fn pinnable(harness: HarnessId) -> bool {
     matches!(harness, HarnessId::ClaudeCode | HarnessId::Muse)
 }
@@ -125,15 +111,10 @@ impl AgentAccounts {
         }
     }
 
-    /// Where a plugin's `run.preparing` answer is asked (a chat's first run).
     pub fn set_pin_hook(&self, hook: PinHook) {
         *lock(&self.inner.pin_hook) = Some(hook);
     }
 
-    /// How a chat can run on `account` beside the live login: `"env"` (a
-    /// credential in its process), `"root"` (a config root of its own), or
-    /// `None` (not on this device, or not this kind of login: an API key
-    /// bills per token, so spreading over it saves nothing).
     pub fn pin_mechanism(&self, account: &AgentAccount) -> Option<&'static str> {
         if account.auth_kind == Some(AgentAuthKind::ApiKey) {
             return None;
@@ -150,7 +131,6 @@ impl AgentAccounts {
         }
     }
 
-    /// Every chat pinned to an account.
     pub fn pins(&self) -> Vec<ChatPin> {
         let mut pins: Vec<ChatPin> = lock(&self.inner.pins)
             .chats
@@ -171,9 +151,6 @@ impl AgentAccounts {
         pins
     }
 
-    /// Pin `chat` to `account` (or, with `None`, take its pin back). What the
-    /// account is, and whether it can be pinned, is the caller's to have
-    /// checked.
     pub fn set_pin(&self, harness: HarnessId, chat: &str, account: Option<&str>) {
         let now = now_ms();
         let mut state = lock(&self.inner.pins);
@@ -183,7 +160,6 @@ impl AgentAccounts {
                 by_harness.insert(harness, PinEntry { account: Some(account.to_owned()), since: now, by_user: false });
             }
             None => {
-                // Remembered, so a session parked on the account moves back.
                 if by_harness.get(&harness).is_some_and(|e| e.account.is_some()) {
                     by_harness.insert(harness, PinEntry { account: None, since: now, by_user: false });
                 }
@@ -369,8 +345,6 @@ impl AgentAccounts {
                     }
                     match self.refresh_claude_slot(&slot).await {
                         Ok(Some(fresh)) => token = fresh,
-                        // Another refresh of this slot is in flight: its
-                        // result is on disk by the next run.
                         Ok(None) => {}
                         Err(error) => {
                             if matches!(error, super::ProbeError::Unauthorized { .. }) {
@@ -442,8 +416,6 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
             .filter(|_| pinnable(harness))
             .and_then(|chat| lock(&self.0.inner.pins).entry(harness, chat).cloned());
         if let Some(entry) = pinned {
-            // A pin taken back reads as a change too, so a parked session
-            // moves to the live login before its next turn.
             let run = match entry.account {
                 Some(account) => self.0.pin_run(harness, &account).await.ok().flatten(),
                 None => None,

@@ -52,14 +52,10 @@ local function badge(ready: () -> boolean, missing: Message): Node
 	return ui.show(ready, ds.Badge { ui.t("settings.appshots.ready"), tone = "success" }, ds.Badge { missing, tone = "warning" })
 end
 
--- The shortcut, as its keys show it ("⌃⌥Space").
 local function shown(combo: string): string
 	return ui.shortcut_text(combo)
 end
 
--- A combination from a key pressed, or nil (as the shipping app takes them:
--- a letter, a digit, Space, Tab, Enter, an arrow, Home/End/Page, F1–F20,
--- with Control, Option or Command held).
 local NAMED: { [string]: string } = {
 	[" "] = "space",
 	Tab = "tab",
@@ -83,7 +79,6 @@ local function combo_of(e: KeyEvent): string?
 		key = if n >= 1 and n <= 20 then string.lower(e.key) else nil
 	end
 	if not key and e.code then
-		-- (The physical key, so ⌥ doesn't turn a letter into a symbol.)
 		local letter = string.match(e.code, "^Key(%a)$") or string.match(e.code, "^Digit(%d)$")
 		key = if letter then string.lower(letter) else nil
 	end
@@ -110,9 +105,6 @@ local function combo_of(e: KeyEvent): string?
 	return table.concat(parts, "+")
 end
 
--- The shortcut's recorder: its keys; pressed, it listens for a new
--- combination (the shortcut let go meanwhile, so pressing it doesn't
--- capture); Escape puts it back as it was.
 local Recorder = ui.component(function(_: {}): Node
 	local listening = ui.use_state(false)
 	local function stop()
@@ -157,7 +149,6 @@ local Recorder = ui.component(function(_: {}): Node
 	} :: any
 end)
 
--- A permission's button: asks first, then opens System Settings at it.
 local function grant(which: string, first: Message): Node
 	local asked = ui.use_state(false)
 	return ds.Button {
@@ -174,7 +165,6 @@ local function grant(which: string, first: Message): Node
 end
 
 M.view = ui.component(function(_: {}): Node
-	-- (Read afresh as the page opens.)
 	ui.on_mount(Appshots.refresh)
 	local function capture_ready(): boolean
 		return state().capture == "ready"
@@ -243,7 +233,6 @@ M.view = ui.component(function(_: {}): Node
 						value = Appshots.destination,
 						name = ui.t("settings.appshots.destination.label"),
 						w = 148,
-						-- (Read in the locale shown: they follow it.)
 						options = function(): { any }
 							return {
 								{ value = "automatic", label = ui.t("settings.appshots.destination.automatic"):get() },
