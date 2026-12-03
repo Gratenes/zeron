@@ -44,6 +44,8 @@ fn request(cwd: &str, prompt: &str, resume: Option<String>) -> RunRequest {
         plan: false,
         code_mode: false,
         zeron_mcp_only: false,
+        system_instructions: None,
+        disable_native_subagents: false,
         attachments: Vec::new(),
         worktree: None,
         resume,

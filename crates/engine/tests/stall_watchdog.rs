@@ -278,6 +278,8 @@ fn request(prompt: &str) -> RunRequest {
         extra_mcp: Vec::new(),
         code_mode: false,
         zeron_mcp_only: false,
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
