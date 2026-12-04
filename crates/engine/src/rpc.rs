@@ -766,12 +766,31 @@ enum MutateParams {
         at: Option<i64>,
     },
     #[serde(rename_all = "camelCase")]
+    CreateSchedule {
+        chat_id: String,
+        text: String,
+        #[serde(default)]
+        fire_at: Option<i64>,
+        #[serde(default)]
+        created_by: Option<String>,
+        #[serde(default)]
+        repeat: Option<crate::schedule_repeat::RepeatSpec>,
+        #[serde(default)]
+        until: Option<i64>,
+        #[serde(default)]
+        max_runs: Option<u32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    CancelSchedule { schedule_id: String },
+    #[serde(rename_all = "camelCase")]
     SetChatSleep {
         chat_id: String,
         #[serde(default)]
         until: Option<i64>,
     },
 }
+
+const MAX_SCHEDULED_TEXT: usize = 8 * 1024;
 
 #[derive(Clone)]
 pub struct EngineRpc {
@@ -1960,6 +1979,66 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
+    fn mutate_schedule(&self, params: MutateParams) -> Result<RpcReply, RpcError> {
+        let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
+        match params {
+            MutateParams::CreateSchedule { chat_id, text, fire_at, created_by, repeat, until, max_runs } => {
+                if text.trim().is_empty() {
+                    return Err(RpcError::BadParams("a scheduled message needs text".into()));
+                }
+                if text.len() > MAX_SCHEDULED_TEXT {
+                    return Err(RpcError::BadParams(format!("a scheduled message is at most {MAX_SCHEDULED_TEXT} bytes")));
+                }
+                let at = |ms: i64, what: &str| {
+                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                        .ok_or_else(|| RpcError::BadParams(format!("{what} is no time")))
+                };
+                let now = chrono::Utc::now();
+                let fire_at = fire_at.map(|ms| at(ms, "fireAt")).transpose()?;
+                let until = until.map(|ms| at(ms, "until")).transpose()?;
+                let plan_now = if repeat.is_none() { now - chrono::Duration::seconds(60) } else { now };
+                let plan = crate::schedule_repeat::plan(repeat.as_ref(), fire_at, until, max_runs, plan_now)
+                    .map_err(RpcError::BadParams)?;
+                if plan.repeat.is_some()
+                    && self
+                        .workspace
+                        .read_schedules()
+                        .iter()
+                        .filter(|s| s.is_pending() && s.repeat.is_some() && s.chat_id == chat_id)
+                        .count()
+                        >= crate::schedule_repeat::MAX_RECURRING_PER_CHAT
+                {
+                    return Err(RpcError::BadParams(format!(
+                        "that chat already has {} recurring schedules: cancel one first",
+                        crate::schedule_repeat::MAX_RECURRING_PER_CHAT
+                    )));
+                }
+                let schedule = self
+                    .workspace
+                    .create_schedule(crate::workspace_host::NewSchedule {
+                        chat_id,
+                        text,
+                        fire_at: plan.first,
+                        created_by,
+                        repeat: plan.repeat,
+                        until,
+                        max_runs,
+                    })
+                    .map_err(failed)?;
+                let next_fires: Vec<String> = crate::schedule_repeat::upcoming(&schedule, 3)
+                    .into_iter()
+                    .map(|t| crate::schedule_repeat::format_fire(t, schedule.repeat.as_ref()))
+                    .collect();
+                RpcReply::value(&serde_json::json!({ "ok": true, "schedule": schedule, "nextFires": next_fires }))
+            }
+            MutateParams::CancelSchedule { schedule_id } => {
+                let cancelled = self.workspace.cancel_schedule(&schedule_id).map_err(failed)?;
+                RpcReply::value(&serde_json::json!({ "ok": true, "cancelled": cancelled }))
+            }
+            _ => Err(RpcError::Failed("not a schedule".into())),
+        }
+    }
+
     fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
@@ -2204,6 +2283,9 @@ impl EngineRpc {
                     .delete_device(&device_id)
                     .map_err(failed)
                     .map(drop)
+            }
+            MutateParams::CreateSchedule { .. } | MutateParams::CancelSchedule { .. } => {
+                Err(RpcError::Failed("schedules are answered by Mutate".into()))
             }
             MutateParams::SetChatSleep { chat_id, until } => {
                 let until = match until {
@@ -4216,6 +4298,9 @@ impl RpcService for EngineRpc {
             methods::WATCH_CHATS => {
                 Ok(RpcReply::Stream(watch_stream(self.workspace.watch_chats())))
             }
+            methods::WATCH_SCHEDULES => Ok(RpcReply::Stream(watch_stream(
+                self.workspace.watch_schedules(),
+            ))),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
             ))),
@@ -4391,6 +4476,9 @@ impl RpcService for EngineRpc {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "deviceId": host.device_id, "cwd": cwd,
                     }));
+                }
+                if let MutateParams::CreateSchedule { .. } | MutateParams::CancelSchedule { .. } = &p {
+                    return self.mutate_schedule(p);
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
                 self.mutate(p)?;

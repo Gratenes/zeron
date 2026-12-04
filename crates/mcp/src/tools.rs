@@ -108,6 +108,13 @@ pub struct Tools {
     command_state: commands::CommandState,
 }
 
+const SCHEDULE_MESSAGE_DESCRIPTION: &str = "Send a message into a chat later. 'chat' (default: your own) gets 'text' as a new message when the time comes, starting a turn if it is idle. Zeron's engine on the chat's device delivers it, not your agent process, so it fires even after your process has been stopped for idling and survives Zeron restarting; if that device was off at the time it is still sent within an hour of it, else skipped. Use this instead of an in-process timer or sleep when you need to wake later. The message arrives marked as scheduled, naming your chat. \
+One-shot: give 'at' (RFC 3339 with offset, e.g. 2026-11-12T09:00:00-05:00) or 'in_seconds'. \
+Recurring: 'cron' + 'timezone' (5 fields 'minute hour day-of-month month day-of-week', wall-clock time in an IANA zone; names like MON-FRI, 'L' for the last day of month, 'FRI#2'; a fixed time inside a spring-forward gap fires just after it, one repeated in a fall-back fires once), or 'every_seconds' (min 60; first fire at 'at'/'in_seconds' if given, else one interval from now). 'until' and 'max_runs' end a recurring schedule. \
+Returns the schedule id and its next fire times. Limits: once a minute at most; 50 pending and 10 recurring per agent chat, 25 recurring per target chat. See list_schedules and cancel_schedule.";
+
+const MAX_SCHEDULE_SECS: i64 = 366 * 24 * 3600;
+
 fn chat_key_schema(extra: Value) -> Value {
     let mut properties = json!({
         "chat": {
@@ -269,6 +276,47 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: chat_key_schema(json!({
                 "archived": { "type": "boolean", "default": true }
             })),
+        },
+        ToolDef {
+            name: "schedule_message",
+            description: SCHEDULE_MESSAGE_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "chat": { "type": "string", "description": "Chat id, unique id prefix, or exact title. Default: your own chat." },
+                    "text": { "type": "string", "description": "The message to send." },
+                    "at": { "type": "string", "description": "One-shot time, or the first fire of an every_seconds repeat: RFC 3339 with offset." },
+                    "in_seconds": { "type": "integer", "minimum": 1, "description": "Or: this many seconds from now." },
+                    "cron": { "type": "string", "description": "Recurring: 5-field cron (minute hour day-of-month month day-of-week), read in 'timezone'." },
+                    "timezone": { "type": "string", "description": "IANA zone name (e.g. America/New_York). Required with cron." },
+                    "every_seconds": { "type": "integer", "minimum": 60, "description": "Recurring: fixed interval in real elapsed seconds." },
+                    "until": { "type": "string", "description": "Recurring: no fires after this RFC 3339 time." },
+                    "max_runs": { "type": "integer", "minimum": 1, "description": "Recurring: stop after this many fires." },
+                    "peer": { "type": "boolean", "description": "As send_message: needed to schedule into a chat that isn't yours or your child." }
+                },
+                "required": ["text"]
+            }),
+        },
+        ToolDef {
+            name: "list_schedules",
+            description: "List scheduled messages: pending ones by default (soonest first), or with include_done=true also those already sent, cancelled or missed. Pass chat to list only those going into one chat.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "chat": { "type": "string", "description": "Chat id, unique id prefix, or exact title." },
+                    "include_done": { "type": "boolean", "default": false }
+                }
+            }),
+        },
+        ToolDef {
+            name: "cancel_schedule",
+            description: "Cancel a pending scheduled message by its id (or a unique id prefix). You can cancel those you scheduled and those going into your own chat.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "The schedule id from schedule_message or list_schedules." } },
+                "required": ["id"]
+            }),
         },
     ];
     for (name, single, description) in [
@@ -862,6 +910,34 @@ struct ActArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleArgs {
+    chat: Option<String>,
+    text: String,
+    at: Option<String>,
+    in_seconds: Option<i64>,
+    cron: Option<String>,
+    timezone: Option<String>,
+    every_seconds: Option<u64>,
+    until: Option<String>,
+    max_runs: Option<u32>,
+    #[serde(default)]
+    peer: bool,
+}
+
+#[derive(Deserialize)]
+struct ListSchedulesArgs {
+    chat: Option<String>,
+    #[serde(default)]
+    include_done: bool,
+}
+
+#[derive(Deserialize)]
+struct CancelScheduleArgs {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct ArchiveArgs {
     chat: String,
     archived: Option<bool>,
@@ -1229,6 +1305,9 @@ impl Tools {
             "interrupt_chat" => self.interrupt_chat(parse(args)?).await,
             "respond_to_input" => self.respond_to_input(parse(args)?).await,
             "archive_chat" => self.archive_chat(parse(args)?).await,
+            "schedule_message" => Box::pin(self.schedule_message(parse(args)?)).await,
+            "list_schedules" => Box::pin(self.list_schedules(parse(args)?)).await,
+            "cancel_schedule" => Box::pin(self.cancel_schedule(parse(args)?)).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
@@ -2138,6 +2217,113 @@ impl Tools {
         Ok(json!({ "chatId": chat.id, "title": chat.title, "turn": turn }))
     }
 
+    async fn schedule_message(&self, args: ScheduleArgs) -> anyhow::Result<Value> {
+        let text = args.text.trim();
+        if text.is_empty() {
+            anyhow::bail!("text is empty");
+        }
+        let rfc3339 = |what: &str, text: &str| {
+            chrono::DateTime::parse_from_rfc3339(text.trim())
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .map_err(|e| anyhow::anyhow!("'{what}' is not an RFC 3339 time with an offset (like 2026-11-12T09:00:00-05:00): {e}"))
+        };
+        let now = chrono::Utc::now();
+        let repeating = args.cron.is_some() || args.every_seconds.is_some();
+        if !repeating && (args.timezone.is_some() || args.until.is_some() || args.max_runs.is_some()) {
+            anyhow::bail!("'timezone', 'until' and 'max_runs' go with a recurring schedule ('cron' or 'every_seconds')");
+        }
+        let fire_at = match (args.at.as_deref(), args.in_seconds) {
+            (Some(_), Some(_)) => anyhow::bail!("give 'at' or 'in_seconds', not both"),
+            (None, None) if !repeating => anyhow::bail!("give one of 'at', 'in_seconds', 'cron' or 'every_seconds'"),
+            (None, None) => None,
+            (Some(at), None) => Some(rfc3339("at", at)?),
+            (None, Some(secs)) if !(1..=MAX_SCHEDULE_SECS).contains(&secs) => {
+                anyhow::bail!("'in_seconds' is 1 to {MAX_SCHEDULE_SECS}")
+            }
+            (None, Some(secs)) => Some(now + chrono::Duration::seconds(secs)),
+        };
+        if let Some(fire_at) = fire_at {
+            if fire_at <= now {
+                anyhow::bail!("that time has already passed");
+            }
+            if fire_at > now + chrono::Duration::seconds(MAX_SCHEDULE_SECS) {
+                anyhow::bail!("at most a year ahead");
+            }
+        }
+        let until = args.until.as_deref().map(|u| rfc3339("until", u)).transpose()?;
+        let own = self.zeron.origin().chat_id.clone();
+        let key = args.chat.or_else(|| own.clone()).context("chat is required (you are not running in a chat)")?;
+        let chat = self.zeron.resolve_chat(&key).await?;
+        self.ensure_within_reach(&chat, args.peer).await?;
+        let mut request = json!({ "op": "createSchedule", "chatId": chat.id, "text": text, "createdBy": own });
+        if let Some(fire_at) = fire_at {
+            request["fireAt"] = json!(fire_at.timestamp_millis());
+        }
+        if repeating {
+            request["repeat"] = json!({ "cron": args.cron, "timezone": args.timezone, "everySeconds": args.every_seconds });
+            request["until"] = json!(until.map(|u| u.timestamp_millis()));
+            request["maxRuns"] = json!(args.max_runs);
+        }
+        let reply = self.zeron.mutate(request).await?;
+        let schedule = reply.get("schedule").cloned().unwrap_or(Value::Null);
+        Ok(json!({
+            "id": schedule.get("id").cloned().unwrap_or(Value::Null),
+            "chatId": chat.id,
+            "title": chat.title,
+            "next_fires": reply.get("nextFires").cloned().unwrap_or(json!([])),
+            "scheduled": schedule,
+        }))
+    }
+
+    async fn list_schedules(&self, args: ListSchedulesArgs) -> anyhow::Result<Value> {
+        let chats = self.zeron.chats().await?;
+        let only = args.chat.as_deref().map(|key| crate::zeron::resolve_chat_in(&chats, key)).transpose()?.map(|c| c.id);
+        let rows: Vec<Value> = self
+            .zeron
+            .schedules()
+            .await?
+            .into_iter()
+            .filter(|s| (args.include_done || s.is_pending()) && only.as_deref().is_none_or(|id| s.chat_id == id))
+            .map(|s| {
+                let title = chats.iter().find(|c| c.id == s.chat_id).and_then(|c| c.title.clone());
+                json!({
+                    "id": s.id,
+                    "chatId": s.chat_id,
+                    "title": title,
+                    "state": s.state().as_str(),
+                    "fireAt": s.fire_at.to_rfc3339(),
+                    "text": s.text,
+                    "createdBy": s.created_by,
+                    "repeat": s.repeat,
+                    "runs": s.runs,
+                    "maxRuns": s.max_runs,
+                    "until": s.until.map(|u| u.to_rfc3339()),
+                })
+            })
+            .collect();
+        Ok(json!({ "schedules": rows }))
+    }
+
+    async fn cancel_schedule(&self, args: CancelScheduleArgs) -> anyhow::Result<Value> {
+        let key = args.id.trim();
+        if key.is_empty() {
+            anyhow::bail!("id is empty");
+        }
+        let schedules = self.zeron.schedules().await?;
+        let exact: Vec<_> = schedules.iter().filter(|s| s.id == key).collect();
+        let matches = if exact.is_empty() { schedules.iter().filter(|s| s.id.starts_with(key)).collect() } else { exact };
+        let schedule = match matches.as_slice() {
+            [one] => *one,
+            [] => anyhow::bail!("no scheduled message {key}"),
+            _ => anyhow::bail!("{key} matches several scheduled messages: use more of the id"),
+        };
+        if !schedule.is_pending() {
+            anyhow::bail!("{} is already {}", short(&schedule.id), schedule.state().as_str());
+        }
+        let reply = self.zeron.mutate(json!({ "op": "cancelSchedule", "scheduleId": schedule.id })).await?;
+        Ok(json!({ "id": schedule.id, "cancelled": reply.get("cancelled").and_then(Value::as_bool).unwrap_or(true) }))
+    }
+
     async fn archive_chat(&self, args: ArchiveArgs) -> anyhow::Result<Value> {
         let chat = self.zeron.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
@@ -2692,6 +2878,12 @@ mod tests {
                     RpcReply::Value(self.accounts.clone().unwrap())
                 }
                 methods::WATCH_SESSIONS => stream(json!([])),
+                methods::WATCH_SCHEDULES => stream(json!([
+                    {"id": "sched-aaaa-1", "chatId": "chat-beta-2", "text": "look at the deploy",
+                     "fireAt": "2096-10-02T07:06:40Z", "createdBy": "chat-alpha-1", "createdAt": "2026-11-01T00:00:00Z"},
+                    {"id": "sched-bbbb-2", "chatId": "chat-alpha-1", "text": "old",
+                     "fireAt": "2026-11-02T00:00:00Z", "createdAt": "2026-11-01T00:00:00Z", "firedAt": "2026-11-02T00:00:01Z"},
+                ])),
                 methods::REGISTER_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -2760,6 +2952,7 @@ mod tests {
                     let cloud_create = method == methods::MUTATE
                         && params["op"] == "createChat"
                         && params["cloud"] == true;
+                    let schedule_create = method == methods::MUTATE && params["op"] == "createSchedule";
                     self.writes
                         .lock()
                         .unwrap()
@@ -2767,6 +2960,11 @@ mod tests {
                     if cloud_create {
                         return Ok(RpcReply::Value(json!({
                             "ok": true, "deviceId": "cloud-child", "cwd": "/home/user/app",
+                        })));
+                    }
+                    if schedule_create {
+                        return Ok(RpcReply::Value(json!({
+                            "ok": true, "schedule": {"id": "sched-new-1"}, "nextFires": ["2026-11-12T14:00:00+00:00"],
                         })));
                     }
                     if method == methods::QUEUE_COMMAND
@@ -4772,5 +4970,79 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("channel_not_found"), "unexpected err: {err}");
+    }
+
+    fn last_write(world: &World) -> Value {
+        world.writes.lock().unwrap().last().unwrap().1.clone()
+    }
+
+    #[tokio::test]
+    async fn schedule_message_defaults_to_the_callers_chat_and_checks_its_time() {
+        let world = Arc::new(World::default());
+        let t = tools(world.clone(), Origin { chat_id: Some("chat-alpha-1".into()), device_id: Some("dev-local".into()), ..Default::default() });
+        assert!(t.has("schedule_message") && t.has("list_schedules") && t.has("cancel_schedule"));
+
+        let before = chrono::Utc::now().timestamp_millis();
+        let done = t.call("schedule_message", json!({"text": " ping ", "in_seconds": 21_600})).await.unwrap();
+        assert_eq!((done["chatId"].as_str(), done["id"].as_str()), (Some("chat-alpha-1"), Some("sched-new-1")));
+        assert_eq!(done["next_fires"][0], "2026-11-12T14:00:00+00:00");
+        let w = last_write(&world);
+        assert_eq!((w["op"].as_str(), w["chatId"].as_str(), w["text"].as_str(), w["createdBy"].as_str()),
+            (Some("createSchedule"), Some("chat-alpha-1"), Some("ping"), Some("chat-alpha-1")));
+        let fire = w["fireAt"].as_i64().unwrap();
+        assert!((before + 21_600_000..=before + 21_600_000 + 5_000).contains(&fire), "{fire}");
+
+        let at = (chrono::Utc::now() + chrono::Duration::hours(2)).with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
+        t.call("schedule_message", json!({"chat": "Beta", "text": "x", "at": at.to_rfc3339(), "peer": true})).await.unwrap();
+        let w = last_write(&world);
+        assert_eq!((w["chatId"].as_str(), w["fireAt"].as_i64()), (Some("chat-beta-2"), Some(at.timestamp_millis())));
+
+        let writes = world.writes.lock().unwrap().len();
+        for bad in [
+            json!({"text": "x"}),
+            json!({"text": "x", "in_seconds": 60, "at": at.to_rfc3339()}),
+            json!({"text": "x", "in_seconds": 0}),
+            json!({"text": "x", "in_seconds": MAX_SCHEDULE_SECS + 1}),
+            json!({"text": "  ", "in_seconds": 60}),
+            json!({"text": "x", "at": "2026-11-12T09:00:00"}),
+            json!({"text": "x", "at": "2001-01-01T00:00:00Z"}),
+            json!({"text": "x", "in_seconds": 60, "max_runs": 2}),
+            json!({"text": "x", "cron": "0 9 * * *", "timezone": "UTC", "until": "next year"}),
+            json!({"text": "x", "cron": "0 9 * * *", "every_week": 2}),
+            json!({"chat": "nobody", "text": "x", "in_seconds": 60}),
+        ] {
+            assert!(t.call("schedule_message", bad.clone()).await.is_err(), "{bad}");
+        }
+        assert_eq!(world.writes.lock().unwrap().len(), writes, "refused before anything was written");
+
+        t.call("schedule_message", json!({"text": "standup", "cron": "0 10 * * TUE", "timezone": "America/Chicago",
+            "until": "2027-01-01T00:00:00Z", "max_runs": 6})).await.unwrap();
+        let w = last_write(&world);
+        assert_eq!(w["repeat"], json!({"cron": "0 10 * * TUE", "timezone": "America/Chicago", "everySeconds": null}));
+        assert_eq!((w["maxRuns"].as_i64(), w["until"].as_i64()), (Some(6), Some(1_798_761_600_000)));
+        assert!(w.get("fireAt").is_none(), "a cron works out its own first fire");
+
+        let outside = tools(world.clone(), Origin::default());
+        assert!(outside.call("schedule_message", json!({"text": "x", "in_seconds": 60})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn schedules_list_pending_first_and_cancel_by_prefix() {
+        let world = Arc::new(World::default());
+        let t = tools(world.clone(), Origin { chat_id: Some("chat-alpha-1".into()), ..Default::default() });
+        let rows = t.call("list_schedules", json!({})).await.unwrap()["schedules"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str(), rows[0]["state"].as_str()),
+            (Some("sched-aaaa-1"), Some("Beta"), Some("pending")));
+        assert_eq!(t.call("list_schedules", json!({"include_done": true})).await.unwrap()["schedules"].as_array().unwrap().len(), 2);
+        let alpha = t.call("list_schedules", json!({"chat": "Alpha", "include_done": true})).await.unwrap();
+        assert_eq!(alpha["schedules"][0]["state"], "fired");
+
+        t.call("cancel_schedule", json!({"id": "sched-aaaa"})).await.unwrap();
+        let w = last_write(&world);
+        assert_eq!((w["op"].as_str(), w["scheduleId"].as_str()), (Some("cancelSchedule"), Some("sched-aaaa-1")));
+        assert!(t.call("cancel_schedule", json!({"id": "sched-bbbb-2"})).await.is_err(), "already sent");
+        assert!(t.call("cancel_schedule", json!({"id": "sched-"})).await.is_err(), "ambiguous");
+        assert!(t.call("cancel_schedule", json!({"id": "nope"})).await.is_err());
     }
 }

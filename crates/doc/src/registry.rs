@@ -23,6 +23,8 @@ pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod op_budget;
 mod repository_looks;
 mod row_cache;
+pub const KIND_SCHEDULES: &str = "schedules";
+mod schedules;
 mod sidebar_pins;
 mod sidebar_sections;
 

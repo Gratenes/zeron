@@ -97,6 +97,16 @@ fn device_capabilities() -> Vec<String> {
     capabilities
 }
 
+pub struct NewSchedule {
+    pub chat_id: String,
+    pub text: String,
+    pub fire_at: chrono::DateTime<Utc>,
+    pub created_by: Option<String>,
+    pub repeat: Option<zeron_proto::Repeat>,
+    pub until: Option<chrono::DateTime<Utc>>,
+    pub max_runs: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkspaceHostConfig {
     pub device_id: String,
@@ -113,6 +123,7 @@ struct WorkspaceHostInner {
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
     chats_tx: watch::Sender<Vec<Chat>>,
+    schedules_tx: watch::Sender<Vec<zeron_proto::Schedule>>,
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
@@ -151,6 +162,7 @@ const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
     chats: u64,
+    schedules: u64,
     sessions: u64,
     devices: u64,
     spaces: u64,
@@ -266,6 +278,7 @@ impl WorkspaceHost {
 
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
+        let (schedules_tx, _) = watch::channel(doc.read_schedules());
         let (devices_tx, _) = watch::channel(state.devices);
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
@@ -291,6 +304,7 @@ impl WorkspaceHost {
                 config,
                 reg: Arc::new(Mutex::new(doc)),
                 chats_tx,
+                schedules_tx,
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
@@ -625,6 +639,62 @@ impl WorkspaceHost {
             self.inner.persist(true)?;
         }
         Ok(())
+    }
+
+    pub fn watch_schedules(&self) -> watch::Receiver<Vec<zeron_proto::Schedule>> {
+        self.inner.schedules_tx.subscribe()
+    }
+
+    pub fn hosts_chat_row(&self, chat_id: &str) -> bool {
+        matches!(self.chat(chat_id), Ok(Some(chat)) if chat.device_id == self.inner.config.device_id)
+    }
+
+    pub fn read_schedules(&self) -> Vec<zeron_proto::Schedule> {
+        self.read(|doc| doc.read_schedules())
+    }
+
+    pub fn create_schedule(&self, new: NewSchedule) -> Result<zeron_proto::Schedule, EngineError> {
+        if !matches!(self.chat(&new.chat_id), Ok(Some(_))) {
+            return Err(EngineError::Other(format!("no chat {}", new.chat_id)));
+        }
+        let schedule = zeron_proto::Schedule {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat_id: new.chat_id,
+            text: new.text,
+            fire_at: new.fire_at,
+            created_by: new.created_by,
+            created_at: Utc::now(),
+            fired_at: None,
+            cancelled_at: None,
+            missed_at: None,
+            repeat: new.repeat,
+            until: new.until,
+            max_runs: new.max_runs,
+            runs: 0,
+        };
+        self.mutate(|doc| doc.create_schedule(&schedule));
+        self.inner.persist(false)?;
+        Ok(schedule)
+    }
+
+    fn stamp_schedule(&self, f: impl FnOnce(&mut RegistryDoc) -> bool) -> Result<bool, EngineError> {
+        let stamped = self.mutate(f);
+        if stamped {
+            self.inner.persist(false)?;
+        }
+        Ok(stamped)
+    }
+
+    pub fn cancel_schedule(&self, id: &str) -> Result<bool, EngineError> {
+        self.stamp_schedule(|doc| doc.cancel_schedule(id, Utc::now()))
+    }
+
+    pub fn fire_schedule(&self, id: &str, at: chrono::DateTime<Utc>, next: Option<chrono::DateTime<Utc>>) -> Result<bool, EngineError> {
+        self.stamp_schedule(|doc| doc.fire_schedule(id, at, next))
+    }
+
+    pub fn skip_schedule(&self, id: &str, at: chrono::DateTime<Utc>, next: Option<chrono::DateTime<Utc>>) -> Result<bool, EngineError> {
+        self.stamp_schedule(|doc| doc.skip_schedule(id, at, next))
     }
 
     pub fn watch_chats(&self) -> watch::Receiver<Vec<Chat>> {
@@ -1267,6 +1337,7 @@ impl WorkspaceHostInner {
         let mut doc = lock(&self.reg);
         let now = PublishedVersions {
             chats: doc.kind_version(zeron_doc::KIND_CHATS),
+            schedules: doc.kind_version(zeron_doc::KIND_SCHEDULES),
             sessions: doc.kind_version(zeron_doc::KIND_SESSIONS),
             devices: doc.kind_version(zeron_doc::KIND_DEVICES),
             spaces: doc.kind_version(zeron_doc::KIND_SPACES)
@@ -1276,6 +1347,7 @@ impl WorkspaceHostInner {
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
         let chats = changed(|v| v.chats).then(|| doc.read_chats());
         let sessions = changed(|v| v.sessions).then(|| doc.read_sessions());
+        let schedules = changed(|v| v.schedules).then(|| doc.read_schedules());
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
         let reconciled = match &chats {
@@ -1305,6 +1377,9 @@ impl WorkspaceHostInner {
         }
         self.publish_sidebar_preferences(&doc, registry_synced);
         drop(doc);
+        if let Some(schedules) = schedules {
+            publish_if_changed(&self.schedules_tx, schedules);
+        }
         let mut failed = false;
         match chats {
             Some(Ok(chats)) => publish_if_changed(&self.chats_tx, chats),

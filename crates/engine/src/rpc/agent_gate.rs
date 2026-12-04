@@ -18,6 +18,8 @@ fn label(chat: Option<&Chat>, id: &str) -> String {
     }
 }
 
+pub(super) const MAX_PENDING_PER_AGENT: usize = 50;
+
 fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
@@ -122,8 +124,48 @@ impl EngineRpc {
                     Ok(params)
                 }
                 "renameChat" | "setChatArchived" | "markChatSeen" => Ok(params),
+                "createSchedule" => {
+                    if let Some(me) = calling.as_ref() {
+                        let mine: Vec<_> = self
+                            .workspace
+                            .read_schedules()
+                            .into_iter()
+                            .filter(|s| s.is_pending() && s.created_by.as_deref() == Some(me.id.as_str()))
+                            .collect();
+                        if mine.len() >= MAX_PENDING_PER_AGENT {
+                            return Err(refused(format!(
+                                "This chat already has {MAX_PENDING_PER_AGENT} scheduled messages pending: cancel one first"
+                            )));
+                        }
+                        if params.get("repeat").is_some_and(|r| !r.is_null())
+                            && mine.iter().filter(|s| s.repeat.is_some()).count()
+                                >= crate::schedule_repeat::MAX_RECURRING_PER_AGENT
+                        {
+                            return Err(refused(format!(
+                                "This chat already has {} recurring schedules: cancel one first",
+                                crate::schedule_repeat::MAX_RECURRING_PER_AGENT
+                            )));
+                        }
+                    }
+                    params["createdBy"] = calling.as_ref().map_or(Value::Null, |c| json!(c.id));
+                    Ok(params)
+                }
+                "cancelSchedule" => {
+                    let id = params["scheduleId"].as_str().unwrap_or_default();
+                    let schedule = self.workspace.read_schedules().into_iter().find(|s| s.id == id);
+                    let allowed = match (calling.as_ref(), schedule) {
+                        (Some(me), Some(s)) => s.created_by.as_deref() == Some(me.id.as_str()) || s.chat_id == me.id,
+                        _ => false,
+                    };
+                    if !allowed {
+                        return Err(refused(
+                            "An agent can only cancel a scheduled message it set, or one going into its own chat",
+                        ));
+                    }
+                    Ok(params)
+                }
                 op => Err(refused(format!(
-                    "An agent can't {op}: only create, rename or archive chats (the person changes the rest in Zeron)"
+                    "An agent can't {op}: only create, rename or archive chats, and schedule messages (the person changes the rest in Zeron)"
                 ))),
             },
             methods::QUEUE_MESSAGE => {
@@ -575,6 +617,100 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    async fn schedule_of(core: &crate::EngineCore, caller: Caller, chat: &str, extra: Value) -> Result<Value, zeron_rpc::RpcError> {
+        let rpc = core.rpc_service();
+        let mut params = json!({"op":"createSchedule", "chatId":chat, "text":"ping"});
+        if extra.get("repeat").is_none() {
+            params["fireAt"] = json!(chrono::Utc::now().timestamp_millis() + 3_600_000);
+        }
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            params[k] = v.clone();
+        }
+        let gated = with_caller(caller, async { rpc.agent_gate(methods::MUTATE, params) }).await?;
+        match rpc.handle(methods::MUTATE, gated).await? {
+            zeron_rpc::RpcReply::Value(v) => Ok(v),
+            _ => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_schedules_as_itself_and_cancels_only_its_own_or_into_its_chat() {
+        let (_temp, core) = core().await;
+        chat(&core, "mine", "Mine", "workspace-write", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "supervised").await;
+        let own = schedule_of(&core, agent("mine"), "mine", json!({"createdBy": "other"})).await.unwrap();
+        assert_eq!(own["schedule"]["createdBy"], "mine", "a forged setter is replaced");
+        let person = schedule_of(&core, Caller::Local, "other", json!({})).await.unwrap();
+        assert!(person["schedule"].get("createdBy").is_none());
+
+        let rpc = core.rpc_service();
+        let cancel = |caller: Caller, id: String| {
+            let rpc = rpc.clone();
+            async move { with_caller(caller, async { rpc.agent_gate(methods::MUTATE, json!({"op":"cancelSchedule", "scheduleId": id})) }).await }
+        };
+        let id = |v: &Value| v["schedule"]["id"].as_str().unwrap().to_owned();
+        let by_me_elsewhere = id(&schedule_of(&core, agent("mine"), "other", json!({})).await.unwrap());
+        let by_other_into_mine = id(&schedule_of(&core, agent("other"), "mine", json!({})).await.unwrap());
+        let by_other_into_other = id(&schedule_of(&core, agent("other"), "other", json!({})).await.unwrap());
+        cancel(agent("mine"), by_me_elsewhere).await.unwrap();
+        cancel(agent("mine"), by_other_into_mine).await.unwrap();
+        assert!(cancel(agent("mine"), by_other_into_other).await.is_err());
+        assert!(cancel(agent("mine"), id(&person)).await.is_err(), "the person's");
+        assert!(cancel(agent("mine"), "no-such".into()).await.is_err());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn schedules_have_per_agent_and_per_chat_limits() {
+        let (_temp, core) = core().await;
+        chat(&core, "mine", "Mine", "workspace-write", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "supervised").await;
+        let every = json!({"repeat": {"everySeconds": 3600}});
+        for _ in 0..crate::schedule_repeat::MAX_RECURRING_PER_AGENT {
+            schedule_of(&core, agent("mine"), "mine", every.clone()).await.unwrap();
+        }
+        let err = schedule_of(&core, agent("mine"), "other", every.clone()).await.unwrap_err().to_string();
+        assert!(err.contains("recurring schedules"), "{err}");
+        for _ in crate::schedule_repeat::MAX_RECURRING_PER_AGENT..super::MAX_PENDING_PER_AGENT {
+            schedule_of(&core, agent("mine"), "mine", json!({})).await.unwrap();
+        }
+        let err = schedule_of(&core, agent("mine"), "mine", json!({})).await.unwrap_err().to_string();
+        assert!(err.contains("scheduled messages pending"), "{err}");
+        schedule_of(&core, Caller::Local, "mine", json!({})).await.unwrap();
+
+        for _ in 0..crate::schedule_repeat::MAX_RECURRING_PER_CHAT {
+            schedule_of(&core, Caller::Local, "other", every.clone()).await.unwrap();
+        }
+        let err = schedule_of(&core, Caller::Local, "other", every).await.unwrap_err().to_string();
+        assert!(err.contains("that chat already has"), "{err}");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_new_schedule_is_checked_and_answers_with_its_next_fires() {
+        let (_temp, core) = core().await;
+        chat(&core, "mine", "Mine", "workspace-write", "supervised").await;
+        let cron = json!({"repeat": {"cron": "0 9 * * MON-FRI", "timezone": "America/New_York"}, "maxRuns": 5});
+        let done = schedule_of(&core, agent("mine"), "mine", cron).await.unwrap();
+        let fires = done["nextFires"].as_array().unwrap();
+        assert_eq!(fires.len(), 3);
+        assert!(fires.iter().all(|f| f.as_str().unwrap().contains("T09:00:00-0")), "{fires:?}");
+        assert_eq!(done["schedule"]["repeat"]["kind"], "cron");
+        let now = chrono::Utc::now().timestamp_millis();
+        for (extra, want) in [
+            (json!({"repeat": {"cron": "0 9 * * *"}}), "timezone"),
+            (json!({"repeat": {"everySeconds": 59}}), "60 to"),
+            (json!({"repeat": {"bogus": 1}}), "bogus"),
+            (json!({"text": "  "}), "needs text"),
+            (json!({"fireAt": now - 3_600_000}), "already passed"),
+        ] {
+            let err = schedule_of(&core, Caller::Local, "mine", extra).await.unwrap_err().to_string();
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        assert!(schedule_of(&core, Caller::Local, "nobody", json!({})).await.is_err());
         core.sessions.shutdown().await;
     }
 }

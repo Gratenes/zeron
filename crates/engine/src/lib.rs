@@ -70,6 +70,8 @@ pub mod wake_trace;
 pub mod wake_update;
 pub mod self_schedule;
 pub mod sign_in_catalog;
+pub mod schedule_repeat;
+pub mod scheduler;
 pub mod sessions;
 pub mod source_control;
 pub mod spaces;
@@ -1118,6 +1120,7 @@ impl Engine {
             tokens: Arc::new(auth.clone()),
         });
         core.previews.start(projects, preview_signaling).await;
+        scheduler::spawn(core.workspace.clone(), core.doc_host.clone(), scheduler::grace_from_env());
         let quiescent = core.update_quiescence(runner::is_cloud_platform());
         core.harness_updates.set_compatibility_feed(format!(
             "{}/releases/harness-compatibility.json",
