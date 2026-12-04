@@ -13,7 +13,6 @@
  "pin-fallback": 0.8,
  "plugin-device-review": 0.64,
  "providers-signed-out": 0.97,
- "registry-poison": 0.97,
  "same-title-location": 0.96,
  "scheduled-messages": 0.93,
  "send-run-signin": 0.77,

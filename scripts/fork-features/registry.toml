@@ -370,14 +370,6 @@ markers = [
 #  `cargo test -p zeron-harness --test acp only_antigravity_stops_when_idle` passes.)
 
 [[feature]]
-id = "registry-poison"
-title = "Registry sync: a refused batch is isolated, not replayed for ever; session rows are bounded and queued ops the room would refuse are shed"
-owner = "Zeron Management (8a6897a4)"
-branch = "registry-poison-batch"
-commits = ["9c9c8efb6", "a8b11e76b"]
-markers = [["crates/sync/src", 'isolat']]
-
-[[feature]]
 id = "phone-tools"
 title = "Agents can use a phone: PhoneCall, phone_* MCP tools (SMS/RCS/MMS read+send+react+attachments+queue, unlock, files, install/grant/force-stop/settings, Shizuku probe, voicemails)"
 owner = "895d268e"
