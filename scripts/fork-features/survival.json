@@ -7,6 +7,7 @@
  "claude-identity-refresh-gap": 0.97,
  "claude-rotation": 0.97,
  "claude-wiped-login-reseed": 0.97,
+ "cli-shim-path-first": 0.97,
  "composer-press": 0.97,
  "device-files": 0.96,
  "mcp-ambiguous-title": 0.97,

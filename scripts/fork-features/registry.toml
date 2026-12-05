@@ -521,3 +521,14 @@ markers = [
   ["crates/engine/src/agent_accounts/identity/tests.rs", 'the_live_logins_own_refresh_under_another_accounts_stamp_stays_its_own'],
 ]
 rust = [["zeron-engine", "the_live_logins_own_refresh_under_another_accounts_stamp_stays_its_own"]]
+
+[[feature]]
+id = "cli-shim-path-first"
+title = "harness: the zeron CLI shim dir goes ahead of the harness executable's dir on an agent's PATH, so a stale ~/.local/bin/zeron cannot shadow the managed shim"
+owner = "Zeron Management (8a6897a4)"
+branch = "fix/cli-shim-path-first"
+commits = ["39b1970cb"]
+markers = [
+  ["crates/harness/src/lib.rs", 'zeron_cli_shim_dir_precedes_the_harness_executable_dir'],
+]
+rust = [["zeron-harness", "zeron_cli_shim_dir_precedes_the_harness_executable_dir"]]
