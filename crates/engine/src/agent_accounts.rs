@@ -3460,7 +3460,9 @@ impl AgentAccounts {
         let credentials = credentials.filter(|_| warning.is_none());
         // The identity file is written by every chat's CLI, not only by a
         // sign-in: the secret decides whose login this is (see [`identity`]).
-        let oauth = self.settle_claude_identity(claimed, credentials.as_ref());
+        let oauth = self
+            .settle_claude_identity(claimed, credentials.as_ref())
+            .await;
         let Some(email) = str_field(&oauth, "emailAddress") else {
             return (None, None);
         };

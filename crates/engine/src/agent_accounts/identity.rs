@@ -53,6 +53,20 @@ struct Seen {
     expires: Option<i64>,
     /// The same pair and the same account as the look before this one.
     stable: bool,
+    /// What the identity file claimed at this look.
+    claimed: Option<String>,
+    /// `key` stands on more than a guess (see [`AgentAccounts::settle_claude_identity`]):
+    /// a folder is retired only on a confirmed account.
+    confirmed: bool,
+}
+
+/// The parts of the last look that settling the next one needs.
+struct Last {
+    same_pair: bool,
+    key: Option<String>,
+    oauth: Value,
+    claimed: Option<String>,
+    confirmed: bool,
 }
 
 fn token_pair(credentials: &Value) -> Option<(String, String)> {
@@ -99,7 +113,7 @@ impl AgentAccounts {
     /// says, unless the secret says otherwise (see the module docs).
     /// `credentials` is `None` when the secret couldn't be read: nothing to
     /// pair the identity with, so it stands and nothing is remembered.
-    pub(super) fn settle_claude_identity(
+    pub(super) async fn settle_claude_identity(
         &self,
         oauth_account: Value,
         credentials: Option<&Value>,
@@ -109,14 +123,38 @@ impl AgentAccounts {
         };
         let print = fingerprint(&refresh, &access);
         let claimed = identity_key(&oauth_account);
+        let claim = oauth_account.clone();
         let mut chosen = oauth_account;
-        let mut live = lock(&self.inner.claude_live);
-        let previous = live.seen.as_ref().filter(|s| s.fingerprint == print);
+        let mut confirmed = true;
+        // What the last look found, read out so no lock is held over the
+        // profile call below.
+        let last = {
+            let live = lock(&self.inner.claude_live);
+            live.seen.as_ref().map(|s| Last {
+                same_pair: s.fingerprint == print,
+                key: s.key.clone(),
+                oauth: s.oauth.clone(),
+                claimed: s.claimed.clone(),
+                confirmed: s.confirmed,
+            })
+        };
+        let previous = last.as_ref().filter(|l| l.same_pair);
         if let Some(previous) = previous {
+            confirmed = previous.confirmed;
             if previous.key != claimed {
                 tracing::warn!(was = ?previous.key, claimed = ?claimed,
                     "the Claude identity changed under an unchanged login: a chat's CLI wrote it, not a sign-in; keeping the account the login was seen as");
                 chosen = previous.oauth.clone();
+            }
+            // A guess from an earlier look is checked again until the token's
+            // owner answers.
+            if !confirmed && let Some((owner, email)) = self.claude_token_owner(&access).await {
+                confirmed = true;
+                if Some(&owner) == claimed.as_ref() {
+                    chosen = claim.clone();
+                } else if Some(&owner) != previous.key.as_ref() {
+                    chosen = self.identity_for(&owner, &email);
+                }
             }
         } else if let [owner] = self.claude_slots_holding(&refresh, "").as_slice()
             && Some(&owner.account_key) != claimed.as_ref()
@@ -124,18 +162,118 @@ impl AgentAccounts {
             tracing::warn!(claimed = ?claimed, owner = %owner.id,
                 "the live Claude login belongs to another saved account than the identity file names; taking it for its owner");
             chosen = slot_identity(owner);
+        } else if last.is_none()
+            && self.claimed_slot_holds_another_login(claimed.as_deref(), &refresh)
+        {
+            // The first look since the engine started, at a new pair, while the
+            // file names a saved account holding another login: a stamp left
+            // by a chat on that account reads exactly like a sign-in to it.
+            // Only the token's owner can say; with no answer the claim stands
+            // unconfirmed, so it neither retires a folder nor overwrites a slot.
+            match self.claude_token_owner(&access).await {
+                Some((owner, _)) if Some(&owner) == claimed.as_ref() => {}
+                Some((owner, email)) => {
+                    tracing::warn!(claimed = ?claimed, %owner,
+                        "the live Claude login belongs to another account than the identity file names; taking it for its owner");
+                    chosen = self.identity_for(&owner, &email);
+                }
+                None => {
+                    tracing::warn!(claimed = ?claimed,
+                        "a new live Claude login under a saved account's name, and its owner couldn't be checked; not trusting the name yet");
+                    confirmed = false;
+                }
+            }
+        } else if let Some(last) = last.as_ref()
+            && last.key.is_some()
+            && last.key != claimed
+        {
+            // A new pair under a claim that isn't the account the login was
+            // seen as: a real sign-in to the claimed account, or the live
+            // account's own CLI refreshing its token while a chat's stamp of
+            // another account sits in the identity file. The token's owner
+            // tells them apart; the stamp alone never does.
+            match self.claude_token_owner(&access).await {
+                Some((owner, _)) if Some(&owner) == claimed.as_ref() => {}
+                Some((owner, _)) if Some(&owner) == last.key.as_ref() => {
+                    tracing::warn!(was = ?last.key, claimed = ?claimed,
+                        "the live Claude login was refreshed under another account's stamp; its token is still the account it was seen as");
+                    chosen = last.oauth.clone();
+                }
+                Some((owner, email)) => {
+                    tracing::warn!(claimed = ?claimed, %owner,
+                        "the live Claude login belongs to another account than the identity file names; taking it for its owner");
+                    chosen = self.identity_for(&owner, &email);
+                }
+                // No answer: a claim that was already a known stamp before the
+                // tokens changed says nothing new. Keep the account, but as
+                // unconfirmed: nothing is retired on its strength.
+                None if last.claimed == claimed => {
+                    tracing::warn!(was = ?last.key, claimed = ?claimed,
+                        "the live Claude login changed under a stamp seen before, and its owner couldn't be checked; keeping the account it was seen as");
+                    chosen = last.oauth.clone();
+                    confirmed = false;
+                }
+                None => {}
+            }
         }
         let key = identity_key(&chosen);
         let stable = previous.is_some_and(|p| p.key == key);
-        live.seen = Some(Seen {
+        lock(&self.inner.claude_live).seen = Some(Seen {
             fingerprint: print,
             key,
             oauth: chosen.clone(),
             refresh,
             expires: credentials.and_then(expires_at),
             stable,
+            claimed,
+            confirmed,
         });
         chosen
+    }
+
+    /// Whether the saved account the identity file names holds a login other
+    /// than `refresh` (so taking the live login for it would overwrite one).
+    fn claimed_slot_holds_another_login(&self, claimed: Option<&str>, refresh: &str) -> bool {
+        let Some(claimed) = claimed else {
+            return false;
+        };
+        self.read_slots(HarnessId::ClaudeCode)
+            .iter()
+            .find(|s| s.account_key == claimed)
+            .and_then(|s| refresh_token(&s.credentials))
+            .is_some_and(|held| held != refresh)
+    }
+
+    /// The identity of account `owner`: its saved slot's, or a bare one.
+    fn identity_for(&self, owner: &str, email: &str) -> Value {
+        self.read_slots(HarnessId::ClaudeCode)
+            .iter()
+            .find(|s| s.account_key == owner)
+            .map(slot_identity)
+            .unwrap_or_else(|| json!({ "accountUuid": owner, "emailAddress": email }))
+    }
+
+    /// Who a Claude access token belongs to, from Anthropic's profile
+    /// endpoint: `(account uuid, email)`. `None`: no answer.
+    async fn claude_token_owner(&self, access: &str) -> Option<(String, String)> {
+        let reply = self
+            .inner
+            .http
+            .get(&self.inner.endpoints.claude_profile)
+            .bearer_auth(access)
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?;
+        if !reply.status().is_success() {
+            return None;
+        }
+        let profile: Value = reply.json().await.ok()?;
+        let account = profile.get("account")?;
+        let email = str_field(account, "email_address").or_else(|| str_field(account, "email"));
+        let uuid = str_field(account, "uuid").or_else(|| email.clone())?;
+        Some((uuid, email.unwrap_or_default()))
     }
 
     /// The account key of the live Claude login, given the identity file's
@@ -165,6 +303,22 @@ impl AgentAccounts {
         let Some(refresh) = refresh_token(credentials) else {
             return true;
         };
+        // A login only guessed to be this account's never replaces the one
+        // its slot holds: that one may be the account's only copy.
+        let guessed = lock(&self.inner.claude_live)
+            .seen
+            .as_ref()
+            .is_some_and(|s| !s.confirmed && s.refresh == refresh);
+        if guessed
+            && self
+                .read_slot(HarnessId::ClaudeCode, slot_id)
+                .and_then(|s| refresh_token(&s.credentials))
+                .is_some_and(|held| held != refresh)
+        {
+            tracing::warn!(slot = %slot_id,
+                "the live Claude login isn't confirmed to be this account's; keeping the login its slot holds");
+            return false;
+        }
         let holders = self.claude_slots_holding(&refresh, slot_id);
         if holders.is_empty() {
             return true;
@@ -188,7 +342,10 @@ impl AgentAccounts {
             let live = lock(&self.inner.claude_live);
             live.seen
                 .as_ref()
-                .map(|s| (s.refresh.clone(), s.expires, s.stable))
+                // Only an account the live login is confirmed to be may lose
+                // its folder on a newer token alone: a guess (a stamp kept
+                // when the owner couldn't be checked) never retires one.
+                .map(|s| (s.refresh.clone(), s.expires, s.stable && s.confirmed))
         };
         let Some((live_refresh, live_expires, stable)) = verdict else {
             // Nothing known of the live secret: nothing to fold back.
