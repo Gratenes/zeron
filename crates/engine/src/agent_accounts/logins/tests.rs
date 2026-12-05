@@ -319,6 +319,64 @@ async fn two_refreshes_of_one_login_post_its_refresh_token_once() {
 }
 
 #[tokio::test]
+async fn a_folder_the_cli_wiped_is_seeded_again_from_the_slot_before_a_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (url, hits) = token_server().await;
+    let accounts = accounts(tmp.path(), &url);
+    write_live_claude(tmp.path(), "live", "live@example.com");
+    let b = claude_slot("b", "at-b", "rt-b", now_ms() + 3_600_000);
+    accounts.write_slot(&b).unwrap();
+    accounts.ensure_login_dir(&b).unwrap();
+    let file = accounts.login_file(&b.id);
+
+    // The CLI empties its login after a refused refresh, keeping its other
+    // keys (an MCP server's login it got while running on this account).
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "claudeAiOauth": { "accessToken": "", "refreshToken": "", "expiresAt": 0 },
+            "mcpOAuth": { "other": { "accessToken": "kept" } },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(accounts.read_login(&b.id).is_none());
+    let run = accounts
+        .claude_login_run(&b)
+        .await
+        .unwrap()
+        .expect("a run of its own");
+    assert_eq!(
+        run.env[SECURE_STORAGE_ENV],
+        accounts.login_dir(&b.id).to_string_lossy()
+    );
+    let oauth = oauth_in(&file);
+    assert_eq!(
+        oauth["accessToken"], "at-b",
+        "never started on an empty login"
+    );
+    assert_eq!(oauth["refreshToken"], "rt-b");
+    let creds: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(creds["mcpOAuth"]["other"]["accessToken"], "kept");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "the slot's login has time left: no refresh"
+    );
+
+    // A file that no longer parses is seeded too.
+    std::fs::write(&file, "{ not json").unwrap();
+    accounts.claude_login_run(&b).await.unwrap().unwrap();
+    assert_eq!(oauth_in(&file)["refreshToken"], "rt-b");
+
+    // A login the folder holds (the CLI's newer pair) is never replaced.
+    cli_refreshes(&accounts, &b, "at-b2", "rt-b2");
+    accounts.claude_login_run(&b).await.unwrap().unwrap();
+    assert_eq!(oauth_in(&file)["refreshToken"], "rt-b2");
+}
+
+#[tokio::test]
 async fn a_chat_on_a_saved_account_gets_its_folder_and_a_credential_a_refresh_never_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let (url, hits) = token_server().await;
