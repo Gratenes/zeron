@@ -126,12 +126,18 @@ impl AgentAccounts {
     }
 
     /// The folder of `slot`, created from the slot's login when it has none
-    /// yet (never over a folder that exists: the CLI may have refreshed in it).
+    /// yet (never over a login the folder holds: the CLI may have refreshed in
+    /// it). A folder the CLI wiped (its login emptied after a refused refresh,
+    /// or a file that no longer parses) is seeded again from the slot, so a
+    /// chat never starts on an empty login while the slot's works.
     pub(super) fn ensure_login_dir(&self, slot: &Slot) -> Result<PathBuf, EngineError> {
         let dir = self.login_dir(&slot.id);
         private_dir(&dir)?;
         let file = dir.join(CREDENTIALS_FILE);
         if file.exists() {
+            if self.read_login(&slot.id).is_none() {
+                self.reseed_wiped_login(slot, &file)?;
+            }
             return Ok(dir);
         }
         let bytes = serde_json::to_vec_pretty(&slot.credentials)
@@ -143,6 +149,28 @@ impl AgentAccounts {
             Err(e) => return Err(e.error.into()),
         }
         Ok(dir)
+    }
+
+    /// Writes the slot's Claude login into a folder whose own was wiped,
+    /// keeping whatever else the CLI keeps there (MCP servers' logins). A slot
+    /// with no login of its own to give leaves the folder as it is: the run
+    /// then fails on the slot's missing refresh token, not on an empty folder.
+    fn reseed_wiped_login(&self, slot: &Slot, file: &std::path::Path) -> Result<(), EngineError> {
+        let Some(login) = oauth(&slot.credentials).filter(|o| {
+            str_field(o, "accessToken").is_some() && str_field(o, "refreshToken").is_some()
+        }) else {
+            return Ok(());
+        };
+        let mut creds = match read_json(file) {
+            Some(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        creds.insert("claudeAiOauth".to_owned(), login.clone());
+        let bytes = serde_json::to_vec_pretty(&Value::Object(creds))
+            .map_err(|e| EngineError::Other(format!("serialize login: {e}")))?;
+        write_file_atomic(file, &bytes, true)?;
+        tracing::warn!(slot = %slot.id, "a Claude login folder was wiped; seeded it again from the saved login");
+        Ok(())
     }
 
     /// Keeps the folder in step with a slot written elsewhere (a re-login of
