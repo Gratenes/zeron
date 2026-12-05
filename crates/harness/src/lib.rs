@@ -474,11 +474,10 @@ fn compose_path<'a>(
     cmd: &mut std::process::Command,
     executable_dir: impl IntoIterator<Item = &'a std::path::Path>,
 ) {
-    let mut executable_dir: Vec<std::path::PathBuf> =
-        executable_dir.into_iter().map(Into::into).collect();
-    if let Some(zeron_bin) = zeron_cli_bin_dir() {
-        executable_dir.push(zeron_bin.to_path_buf());
-    }
+    let mut executable_dir = with_zeron_cli_first(
+        zeron_cli_bin_dir(),
+        executable_dir.into_iter().map(Into::into).collect(),
+    );
     if let Some(node) = preferred_node_dir() {
         executable_dir.push(node.to_path_buf());
     }
@@ -498,6 +497,21 @@ fn compose_path<'a>(
     if let Ok(joined) = std::env::join_paths(paths) {
         cmd.env("PATH", joined);
     }
+}
+
+/// The managed `zeron` shim dir goes ahead of the harness executable's dir:
+/// a CLI installed in a shared bin dir (e.g. `claude` in `~/.local/bin`) can
+/// sit next to an unrelated or stale `zeron` that would otherwise shadow the
+/// shim agents are told to call. The shim dir holds only `zeron`.
+fn with_zeron_cli_first(
+    zeron_bin: Option<&std::path::Path>,
+    executable_dir: Vec<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    zeron_bin
+        .map(std::path::Path::to_path_buf)
+        .into_iter()
+        .chain(executable_dir)
+        .collect()
 }
 
 fn child_path_entries(
@@ -998,12 +1012,31 @@ pub fn supports_zeron_mcp_only(id: HarnessId) -> bool {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{child_path_entries, filter_child_env_defaults};
+    use super::{child_path_entries, filter_child_env_defaults, with_zeron_cli_first};
     use crate::executable::Platform;
     use std::path::PathBuf;
 
     fn joined(entries: &[&str]) -> std::ffi::OsString {
         std::env::join_paths(entries).unwrap()
+    }
+
+    #[test]
+    fn zeron_cli_shim_dir_precedes_the_harness_executable_dir() {
+        let shim = PathBuf::from("/home/a/.zeron-v2/cli-shim");
+        let lead = with_zeron_cli_first(
+            Some(&shim),
+            vec![PathBuf::from("/home/a/.local/bin")],
+        );
+        let own = joined(&["/home/a/.local/bin", "/usr/bin"]);
+        let paths = child_path_entries(Platform::Unix, lead, Some(&own), None, Vec::new());
+        assert_eq!(
+            paths,
+            ["/home/a/.zeron-v2/cli-shim", "/home/a/.local/bin", "/usr/bin"].map(PathBuf::from)
+        );
+        assert_eq!(
+            with_zeron_cli_first(None, vec![PathBuf::from("/x/bin")]),
+            [PathBuf::from("/x/bin")]
+        );
     }
 
     #[test]
