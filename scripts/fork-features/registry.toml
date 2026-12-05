@@ -510,3 +510,14 @@ markers = [
   ["crates/engine/src/agent_accounts/logins/tests.rs", 'a_folder_the_cli_wiped_is_seeded_again_from_the_slot_before_a_run'],
 ]
 rust = [["zeron-engine", "a_folder_the_cli_wiped_is_seeded_again_from_the_slot_before_a_run"]]
+
+[[feature]]
+id = "claude-identity-refresh-gap"
+title = "Claude logins: a stamp in ~/.claude.json never wins over the live token's real owner (a new pair whose claim isn't its account is settled by the profile endpoint; unconfirmed attributions never retire a login folder or overwrite another slot's login)"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-identity-refresh-gap"
+commits = ["7299d3035"]
+markers = [
+  ["crates/engine/src/agent_accounts/identity/tests.rs", 'the_live_logins_own_refresh_under_another_accounts_stamp_stays_its_own'],
+]
+rust = [["zeron-engine", "the_live_logins_own_refresh_under_another_accounts_stamp_stays_its_own"]]

@@ -4,6 +4,7 @@
  "antigravity-stops-when-idle": 0.97,
  "chat-account-picker": 0.75,
  "claude-200k": 0.51,
+ "claude-identity-refresh-gap": 0.97,
  "claude-rotation": 0.97,
  "claude-wiped-login-reseed": 0.97,
  "composer-press": 0.97,
