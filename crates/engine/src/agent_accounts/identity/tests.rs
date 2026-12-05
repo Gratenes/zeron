@@ -7,8 +7,13 @@ use super::super::*;
 use super::refresh_token;
 
 fn accounts(root: &Path) -> AgentAccounts {
+    accounts_with_profile(root, "http://127.0.0.1:9/never")
+}
+
+fn accounts_with_profile(root: &Path, profile_url: &str) -> AgentAccounts {
     let endpoints = ProbeEndpoints {
         claude_token: "http://127.0.0.1:9/never".to_owned(),
+        claude_profile: profile_url.to_owned(),
         ..Default::default()
     };
     AgentAccounts::with_endpoints(
@@ -43,6 +48,12 @@ fn write_secret(root: &Path, access: &str, refresh: &str) {
         .to_string(),
     )
     .unwrap();
+}
+
+/// The engine caches its read of the live secret for a few seconds; a test
+/// that changes only the secret drops that cache, as the TTL would.
+fn forget_read(accounts: &AgentAccounts) {
+    *lock(&accounts.inner.claude_credentials) = None;
 }
 
 /// A sign-in: the identity and the secret change together.
@@ -203,7 +214,10 @@ async fn the_live_logins_folder_goes_at_once_when_the_live_token_is_its_own() {
 #[tokio::test]
 async fn a_new_login_for_a_saved_account_goes_into_its_slot_and_its_folder_goes() {
     let tmp = tempfile::tempdir().unwrap();
-    let accounts = accounts(tmp.path());
+    // The token's owner confirms it: a new login under a saved account's name
+    // at the first look could otherwise be a stamp (see the restart case).
+    let url = profile_server("b").await;
+    let accounts = accounts_with_profile(tmp.path(), &url);
     let b = claude_slot("b", "at-b", "rt-b");
     accounts.write_slot(&b).unwrap();
     accounts.ensure_login_dir(&b).unwrap();
@@ -212,4 +226,149 @@ async fn a_new_login_for_a_saved_account_goes_into_its_slot_and_its_folder_goes(
     accounts.list(false).await.unwrap();
     assert_eq!(refresh_of(&accounts, "b").as_deref(), Some("rt-b-new"));
     assert!(!accounts.login_dir(&b.id).exists());
+}
+
+/// Anthropic's profile endpoint, answering that every token is `uuid`'s.
+async fn profile_server(uuid: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}/profile", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = vec![0u8; 8192];
+            let _ = socket.read(&mut request).await;
+            let body = format!(
+                r#"{{"account":{{"uuid":"{uuid}","email_address":"{uuid}@example.com"}}}}"#
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    url
+}
+
+/// The 05:03 incident: account a is live, a chat on b has stamped b into the
+/// identity file, and then a's own CLI refreshes a's token. The new pair
+/// matches nothing seen before, but the stamp must still not win: b keeps
+/// its login and its folder, and a's new login goes into a's slot.
+async fn a_refresh_under_a_stamp(accounts: &AgentAccounts, root: &Path, owner_checked: bool) {
+    let b = claude_slot("b", "at-b", "rt-b");
+    accounts.write_slot(&b).unwrap();
+    accounts.ensure_login_dir(&b).unwrap();
+    sign_in(root, "a", "at-a", "rt-a");
+    accounts.list(false).await.unwrap();
+
+    // A chat on b stamps b's identity over a's unchanged login.
+    write_identity(root, "b");
+    accounts.list(false).await.unwrap();
+
+    // a's CLI refreshes the live login: new tokens, the stamp untouched.
+    write_secret(root, "at-a2", "rt-a2");
+    forget_read(accounts);
+    accounts.list(false).await.unwrap();
+    accounts.list(false).await.unwrap();
+    accounts.list(false).await.unwrap();
+
+    assert_eq!(
+        refresh_of(accounts, "b").as_deref(),
+        Some("rt-b"),
+        "b's own login is kept"
+    );
+    assert!(
+        accounts.login_dir(&b.id).exists(),
+        "b's folder is never retired on a stamp"
+    );
+    assert_eq!(live_key(accounts).await.as_deref(), Some("a"));
+    // Confirmed by the token's owner, a's new login goes into a's slot; only
+    // guessed, a's slot keeps what it holds rather than be overwritten.
+    let expected = if owner_checked { "rt-a2" } else { "rt-a" };
+    assert_eq!(refresh_of(accounts, "a").as_deref(), Some(expected));
+}
+
+#[tokio::test]
+async fn the_live_logins_own_refresh_under_another_accounts_stamp_stays_its_own() {
+    // The token's owner can't be checked: the stamp, seen before the
+    // refresh, still says nothing new.
+    let tmp = tempfile::tempdir().unwrap();
+    a_refresh_under_a_stamp(&accounts(tmp.path()), tmp.path(), false).await;
+}
+
+#[tokio::test]
+async fn the_live_logins_own_refresh_under_a_stamp_is_settled_by_the_tokens_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let url = profile_server("a").await;
+    a_refresh_under_a_stamp(&accounts_with_profile(tmp.path(), &url), tmp.path(), true).await;
+}
+
+#[tokio::test]
+async fn a_sign_in_under_a_stamp_of_that_same_account_is_taken_when_the_owner_says_so() {
+    // The person really signs in as b while b's stamp was already there:
+    // the profile endpoint names b, so b is live and gets the new login.
+    let tmp = tempfile::tempdir().unwrap();
+    let url = profile_server("b").await;
+    let accounts = accounts_with_profile(tmp.path(), &url);
+    accounts
+        .write_slot(&claude_slot("b", "at-b", "rt-b"))
+        .unwrap();
+    sign_in(tmp.path(), "a", "at-a", "rt-a");
+    accounts.list(false).await.unwrap();
+    write_identity(tmp.path(), "b");
+    accounts.list(false).await.unwrap();
+    write_secret(tmp.path(), "at-b2", "rt-b2");
+    forget_read(&accounts);
+    accounts.list(false).await.unwrap();
+    assert_eq!(live_key(&accounts).await.as_deref(), Some("b"));
+    assert_eq!(refresh_of(&accounts, "b").as_deref(), Some("rt-b2"));
+    assert_eq!(refresh_of(&accounts, "a").as_deref(), Some("rt-a"));
+}
+
+/// Threadripper at 05:13: the engine restarts (no earlier look) to the live
+/// login of account c (its own CLI refreshed it, so c's slot holds an older
+/// pair) under a stamp of account d, a saved account whose chats ran on its
+/// folder. Taking the stamp would retire d's folder and overwrite d's slot
+/// with c's login, losing d's only copy.
+async fn a_restart_under_a_stamp(accounts: &AgentAccounts, root: &Path) {
+    accounts
+        .write_slot(&claude_slot("c", "at-c", "rt-c"))
+        .unwrap();
+    let d = claude_slot("d", "at-d", "rt-d");
+    accounts.write_slot(&d).unwrap();
+    accounts.ensure_login_dir(&d).unwrap();
+    sign_in(root, "d", "at-c2", "rt-c2");
+    for _ in 0..3 {
+        accounts.list(false).await.unwrap();
+    }
+    assert_eq!(
+        refresh_of(accounts, "d").as_deref(),
+        Some("rt-d"),
+        "d's own login is kept"
+    );
+    assert!(
+        accounts.login_dir(&d.id).exists(),
+        "d's folder is never retired on a stamp"
+    );
+}
+
+#[tokio::test]
+async fn after_a_restart_a_stamp_never_costs_the_stamped_account_its_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts(tmp.path());
+    a_restart_under_a_stamp(&accounts, tmp.path()).await;
+    // The owner couldn't be checked: c's slot isn't touched either.
+    assert_eq!(refresh_of(&accounts, "c").as_deref(), Some("rt-c"));
+}
+
+#[tokio::test]
+async fn after_a_restart_the_tokens_owner_takes_its_new_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let url = profile_server("c").await;
+    let accounts = accounts_with_profile(tmp.path(), &url);
+    a_restart_under_a_stamp(&accounts, tmp.path()).await;
+    assert_eq!(live_key(&accounts).await.as_deref(), Some("c"));
+    assert_eq!(refresh_of(&accounts, "c").as_deref(), Some("rt-c2"));
 }
