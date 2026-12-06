@@ -1390,3 +1390,81 @@ async fn a_slot_holding_another_accounts_login_is_quarantined() {
         assert_ne!(claude_token(&env, chat).await.as_deref(), Some("token-0"));
     }
 }
+
+/// Threadripper, 08:17 (v65): claude2 is the live login, and the chat was
+/// assigned a slot saved under another account's name that holds claude2's
+/// very login, so its runs went out on the live login ("live"). claude2's
+/// 5-hour limit stopped a turn; the retry ran on the live login again and
+/// hit the same limit. The retry must take a NEW account first, and run on
+/// that account's own login, never on the full live one.
+#[tokio::test]
+async fn a_retry_after_the_live_logins_limit_runs_on_another_accounts_own_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let env = AccountsRunEnvironment(accounts.clone());
+    make_claude_live(tmp.path(), "claude2", "live-token");
+    let live = claude_slot("claude2", "claude2@example.com", "live-token", now_ms() + 8 * HOUR);
+    // Saved under claude@'s name, holding claude2's login.
+    let duplicate = claude_slot("claude-at", "claude@example.com", "live-token", now_ms() + 8 * HOUR);
+    let george = claude_slot("george", "george@example.com", "george-token", now_ms() + 8 * HOUR);
+    for slot in [&live, &duplicate, &george] {
+        accounts.write_slot(slot).unwrap();
+    }
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    {
+        let mut state = lock(&accounts.inner.rotation);
+        state.set_assignment(
+            "e1706a09",
+            HarnessId::ClaudeCode,
+            None,
+            ChatAssignment::new(duplicate.id.clone(), now_ms()),
+        );
+    }
+    // Its run goes out on the live login (the duplicate IS it), and the
+    // duplicate is quarantined as claude2's on the spot.
+    assert_eq!(
+        env.credential(HarnessId::ClaudeCode, Some("e1706a09")).await.as_deref(),
+        Some(LIVE)
+    );
+
+    // claude2's limit reply stops the turn (the run's credential: live).
+    let moved = accounts
+        .note_run_limited(
+            HarnessId::ClaudeCode,
+            "e1706a09",
+            LIVE,
+            "You've hit your 5-hour limit · resets 9:20am (UTC)",
+        )
+        .await;
+    assert!(moved, "george has room: the retry may go ahead");
+    assert!(accounts.limited_view(HarnessId::ClaudeCode, &live.id).is_some());
+    // Assigned BEFORE the retry: george, on george's own login folder.
+    assert_eq!(assigned(&accounts, "e1706a09", HarnessId::ClaudeCode), Some(george.id.clone()));
+    assert_eq!(
+        env.credential(HarnessId::ClaudeCode, Some("e1706a09")).await,
+        Some(format!("login:{}", george.id))
+    );
+    assert_eq!(claude_token(&env, "e1706a09").await.as_deref(), Some("george-token"));
+
+    // A new chat while the live login is full never runs on it either.
+    assert_eq!(claude_token(&env, "fresh-chat").await.as_deref(), Some("george-token"));
+    assert_ne!(env.credential(HarnessId::ClaudeCode, Some("fresh-chat")).await.as_deref(), Some(LIVE));
+
+    // No account left with room: no retry (it would hit the same limit).
+    accounts.report_limit_window(
+        HarnessId::ClaudeCode,
+        &george.id,
+        Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+        Some("Session"),
+    );
+    assert!(
+        !accounts
+            .note_run_limited(
+                HarnessId::ClaudeCode,
+                "e1706a09",
+                &format!("login:{}", george.id),
+                "You've hit your 5-hour limit · resets 9:20am (UTC)",
+            )
+            .await
+    );
+}

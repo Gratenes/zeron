@@ -1157,6 +1157,29 @@ impl AgentAccounts {
         tracing::info!(harness = ?harness, account = %account_id, until, "account reported out of usage");
     }
 
+    /// `slot` holds the live login (account `live_slot`'s) under its own
+    /// name: recorded as holding another account's login, so rotation stops
+    /// placing chats on it (see `foreign_login`) until it is signed in again.
+    fn quarantine_as_live(&self, slot: &Slot, live_slot: &str) {
+        let email = self
+            .read_slot(slot.harness, live_slot)
+            .map(|s| s.profile.email)
+            .unwrap_or_else(|| "the live account".into());
+        tracing::warn!(slot = %slot.id, live = %email,
+            "a saved Claude login is the live login under another account's name; not rotating onto it");
+        let mut usage = lock(&self.inner.usage);
+        let entry = usage
+            .entry(usage_key(slot.harness, &slot.account_key))
+            .or_default();
+        let credentials = credentials_fingerprint(&slot.credentials);
+        entry.foreign = Some(super::ForeignLogin {
+            credentials: credentials.clone(),
+            email,
+        });
+        entry.owner_checked = Some(credentials);
+        self.persist_usage(&usage);
+    }
+
     /// Forget every reported limit (tests: a limit that has reset).
     #[cfg(test)]
     pub(super) fn clear_limits(&self) {
@@ -1255,10 +1278,20 @@ impl AgentAccounts {
         if self.rotation_mechanism(harness) != RotationMechanism::Env {
             return None;
         }
+        let live = self.live_account_key(harness, None).await;
+        let live_slot = live.as_deref().map(|key| super::slot_id_for(harness, key));
+        // The live login out of usage (a limit reply said so): a chat that
+        // would run on it gets a rotated account instead, never the live one.
+        let live_full = live_slot
+            .as_deref()
+            .is_some_and(|id| self.limited_view(harness, id).is_some());
+        let mut exclude: Vec<String> = live_slot.iter().filter(|_| live_full).cloned().collect();
         // A rejected token takes its account out; the chat gets the next.
-        for _ in 0..2 {
-            let slot = self.rotation_assign(harness, chat_id, &[])?;
-            let live = self.live_account_key(harness, None).await;
+        for _ in 0..3 {
+            let slot = match self.assign(harness, chat_id, &exclude, None) {
+                Assigned::Slot(slot) => *slot,
+                Assigned::Off | Assigned::NoneLeft => return None,
+            };
             if live.as_deref() == Some(slot.account_key.as_str()) {
                 return Some(RotationRun {
                     account_id: slot.id.clone(),
@@ -1278,7 +1311,23 @@ impl AgentAccounts {
                                 env: run.env,
                             });
                         }
-                        Ok(None) => return None,
+                        // The slot's login IS the live login, under another
+                        // account's name (a token saved into the wrong slot): a
+                        // run on it would be a run on the live account. It is
+                        // quarantined as that account's, and while the live
+                        // account is full the chat gets another.
+                        Ok(None) => {
+                            if let Some(live_slot) = live_slot.as_deref()
+                                && slot.id != live_slot
+                            {
+                                self.quarantine_as_live(&slot, live_slot);
+                                if live_full {
+                                    exclude.push(slot.id.clone());
+                                    continue;
+                                }
+                            }
+                            return None;
+                        }
                         // Refused: signed out for rotation; the chat gets the next.
                         Err(error @ ProbeError::Unauthorized { .. }) => {
                             self.mark_rejected(&slot, error);
