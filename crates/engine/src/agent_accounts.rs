@@ -712,7 +712,12 @@ impl Default for ProbeEndpoints {
             claude_usage: CLAUDE_USAGE_URL.into(),
             claude_token: CLAUDE_TOKEN_URL.into(),
             claude_loopback_token: CLAUDE_LOOPBACK_TOKEN_URL.into(),
-            claude_profile: CLAUDE_PROFILE_URL.into(),
+            // Tests never ask the real profile endpoint who a fake token is.
+            claude_profile: if cfg!(test) {
+                "http://127.0.0.1:9/profile".into()
+            } else {
+                CLAUDE_PROFILE_URL.into()
+            },
             codex_usage: CODEX_USAGE_URL.into(),
             codex_reset_credits: CODEX_RESET_CREDITS_URL.into(),
             codex_consume_reset: CODEX_CONSUME_RESET_URL.into(),
@@ -3873,6 +3878,17 @@ impl AgentAccounts {
                 }
                 let key = usage_key(harness, &slot.account_key);
                 let credentials = credentials_fingerprint(&slot.credentials);
+                // Whose login it is: asked of the profile endpoint, which the
+                // usage endpoint's rate limit doesn't hold back.
+                if harness == HarnessId::ClaudeCode
+                    && usage.get(&key).and_then(|e| e.owner_checked.as_deref())
+                        != Some(credentials.as_str())
+                    && let Some(access) = logins::oauth(&slot.credentials)
+                        .and_then(|o| str_field(o, "accessToken"))
+                    && logins::expires_at(&slot.credentials).is_none_or(|at| at > now)
+                {
+                    owner_checks.push((key.clone(), credentials.clone(), access, slot.account_key.clone()));
+                }
                 if provider_rate_limited(&usage, harness, now) {
                     tracing::debug!(
                         provider = harness_slug(harness),
@@ -3896,15 +3912,6 @@ impl AgentAccounts {
                     continue;
                 }
                 claimed.push(key.clone());
-                if harness == HarnessId::ClaudeCode
-                    && usage.get(&key).and_then(|e| e.owner_checked.as_deref())
-                        != Some(credentials.as_str())
-                    && let Some(access) = logins::oauth(&slot.credentials)
-                        .and_then(|o| str_field(o, "accessToken"))
-                    && logins::expires_at(&slot.credentials).is_none_or(|at| at > now)
-                {
-                    owner_checks.push((key.clone(), credentials.clone(), access, slot.account_key.clone()));
-                }
                 let probe = (harness, slot, active, key, credentials);
                 if harness == HarnessId::ClaudeCode {
                     claude.push(probe);
@@ -3917,7 +3924,7 @@ impl AgentAccounts {
             set: &self.inner.inflight_probes,
             keys: claimed,
         };
-        if others.is_empty() && claude.is_empty() {
+        if others.is_empty() && claude.is_empty() && owner_checks.is_empty() {
             return;
         }
         // The live login first: it is the one on screen, and the one to
@@ -3955,9 +3962,8 @@ impl AgentAccounts {
         // other one. One profile call per login, never repeated for it.
         let mut owners = Vec::new();
         for (key, credentials, access, account_key) in owner_checks {
-            if let Some((owner, email)) = self.claude_token_owner(&access).await {
-                owners.push((key, credentials, owner != account_key, email));
-            }
+            let answer = self.claude_token_owner(&access).await;
+            owners.push((key, credentials, answer.map(|(owner, email)| (owner != account_key, email))));
         }
         let now = now_ms();
         let mut usage = lock(&self.inner.usage);
@@ -3967,12 +3973,16 @@ impl AgentAccounts {
                 .or_default()
                 .record(result, credentials, now);
         }
-        for (key, credentials, foreign, email) in owners {
+        // Asked once per login, answered or not (a token changes at least
+        // with every refresh, so an unanswered one is asked again then).
+        for (key, credentials, answer) in owners {
             let entry = usage.entry(key).or_default();
-            if foreign {
-                tracing::warn!(owner = %email, "a saved Claude login belongs to another account; not rotating onto it");
+            if let Some((foreign, email)) = answer {
+                if foreign {
+                    tracing::warn!(owner = %email, "a saved Claude login belongs to another account; not rotating onto it");
+                }
+                entry.foreign = foreign.then(|| ForeignLogin { credentials: credentials.clone(), email });
             }
-            entry.foreign = foreign.then(|| ForeignLogin { credentials: credentials.clone(), email });
             entry.owner_checked = Some(credentials);
         }
         let live: std::collections::HashSet<String> = targets
@@ -4056,7 +4066,11 @@ impl AgentAccounts {
         tracing::warn!(chat = %chat_id, slot = %slot.id, window = ?reply.window, ?resets_at,
             "a run hit its account's limit; the account counts as full until it resets");
         self.report_limit_window(harness, &slot.id, resets_at, reply.window.label());
-        self.has_room_elsewhere(harness, &slot.id)
+        // The chat takes its new account NOW, before any retry: a retry only
+        // goes ahead when the run it would start is on another account with
+        // room, never on the full one again (or on the live login while the
+        // live login is the full one).
+        self.reassigned_after_limit(harness, chat_id, &slot.id).await
     }
 
     /// When a limit with no reset named most likely lifts: the window's last
@@ -4091,16 +4105,27 @@ impl AgentAccounts {
         })
     }
 
-    /// Whether rotation has an account other than `slot_id` a chat can run
-    /// on now: signed in, and not reported out of usage.
-    fn has_room_elsewhere(&self, harness: HarnessId, slot_id: &str) -> bool {
+    /// Assigns `chat_id` the account its next run gets (see
+    /// [`Self::rotation_run`]), and whether that run is on an account other
+    /// than the full `slot_id`, with room: what a retry needs.
+    async fn reassigned_after_limit(&self, harness: HarnessId, chat_id: &str, slot_id: &str) -> bool {
         if !self.rotation_enabled(harness) {
             return false;
         }
-        let state = lock(&self.inner.rotation);
-        self.rotation_candidates(harness, &state, &[], None)
-            .iter()
-            .any(|(slot, c)| slot.id != slot_id && c.usable && !c.limited)
+        let account = match self.rotation_run(harness, chat_id).await {
+            Some(run) => Some(run.account_id),
+            // The live login: the live account's slot.
+            None => self
+                .live_account_key(harness, None)
+                .await
+                .map(|key| slot_id_for(harness, &key)),
+        };
+        let moved = account
+            .as_deref()
+            .is_some_and(|id| id != slot_id && self.limited_view(harness, id).is_none());
+        tracing::info!(chat = %chat_id, from = %slot_id, to = ?account, moved,
+            "a limited chat's next account");
+        moved
     }
 
     /// A run (not a probe) found `slot`'s login refused: record it where the
