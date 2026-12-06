@@ -566,3 +566,30 @@ async fn an_outage_during_a_refresh_does_not_flag_the_login() {
     // An outage says nothing of the login: the pin stays for the next try.
     assert_eq!(pinned_to(&accounts, "c1"), Some(slot.id.clone()));
 }
+
+#[tokio::test]
+async fn a_pin_to_an_account_a_limit_reply_reported_full_is_passed_over_until_it_resets() {
+    let d = device();
+    let env = PinRunEnvironment(d.accounts.clone());
+    // c1: a plugin's (automatic) pin; c2: the person's own choice.
+    d.accounts.set_pin(HarnessId::ClaudeCode, "c1", Some(&d.saved));
+    d.accounts.pin_chat_account(HarnessId::ClaudeCode, "c2", Some(&d.saved)).await.unwrap();
+    assert_eq!(run_token(&prepared(&env, "c2").await.unwrap()).as_deref(), Some("at-b"));
+
+    // The account's limit reply: full for its 5-hour window, whatever the
+    // usage numbers say.
+    let resets = chrono::Utc::now() + chrono::Duration::hours(2);
+    d.accounts.report_limit_window(HarnessId::ClaudeCode, &d.saved, Some(resets), Some("Session"));
+
+    for chat in ["c1", "c2"] {
+        let run = prepared(&env, chat).await.unwrap();
+        assert_ne!(run_token(&run).as_deref(), Some("at-b"), "{chat} never runs on the full account");
+        assert_eq!(env.credential(HarnessId::ClaudeCode, Some(chat)).await.as_deref(), Some("live"), "{chat}");
+    }
+    assert_eq!(pinned_to(&d.accounts, "c1"), None, "an automatic pin is taken back");
+    assert_eq!(pinned_to(&d.accounts, "c2").as_deref(), Some(d.saved.as_str()), "the person's choice stays");
+
+    // The limit over: the person's pin applies again.
+    d.accounts.clear_limits();
+    assert_eq!(run_token(&prepared(&env, "c2").await.unwrap()).as_deref(), Some("at-b"));
+}

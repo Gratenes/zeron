@@ -118,6 +118,7 @@ pub struct RelayedCallback {
 mod api_keys;
 mod muse;
 mod identity;
+mod limit_reply;
 mod logins;
 mod pins;
 mod oauth;
@@ -590,6 +591,41 @@ struct UsageEntry {
     retry_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credentials: Option<String>,
+    /// The slot's login was found to belong to another account (Anthropic's
+    /// profile endpoint named someone else): skipped by rotation and shown
+    /// as needing a sign-in while the slot holds that very login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    foreign: Option<ForeignLogin>,
+    /// The credentials fingerprint whose owner was last checked (a match
+    /// or a mismatch alike), so each login is checked once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_checked: Option<String>,
+}
+
+/// A slot holding another account's login (see [`UsageEntry::foreign`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForeignLogin {
+    /// The fingerprint of the credentials found to be someone else's.
+    credentials: String,
+    /// Whose they are.
+    email: String,
+}
+
+/// Whether `entry`'s error predates a newer save of `slot` (a sign-in): an
+/// old probe's verdict says nothing about the login saved since.
+fn error_outlived_by_save(entry: &UsageEntry, slot: &Slot) -> bool {
+    entry.error.is_some() && slot.saved_at > entry.checked_at
+}
+
+/// Whose login `slot` holds when it isn't its own account's (`None`: its
+/// own, or not known otherwise).
+fn foreign_login<'a>(entry: &'a UsageEntry, slot: &Slot) -> Option<&'a str> {
+    entry
+        .foreign
+        .as_ref()
+        .filter(|f| f.credentials == credentials_fingerprint(&slot.credentials))
+        .map(|f| f.email.as_str())
 }
 
 impl UsageEntry {
@@ -1078,13 +1114,24 @@ impl AgentAccounts {
                         .and_then(|usage| usage.plan_label.clone())
                         .or_else(|| slot.profile.plan.clone()),
                     active,
-                    usage_windows: snapshot
-                        .map(|usage| usage.windows.clone())
-                        .unwrap_or_default(),
+                    usage_windows: self.windows_with_limit(
+                        harness,
+                        slot,
+                        snapshot.map(|usage| usage.windows.clone()).unwrap_or_default(),
+                        entry.is_some_and(|entry| foreign_login(entry, slot).is_some()),
+                    ),
                     codex_reset_credits: snapshot
                         .and_then(|usage| usage.codex_reset_credits.clone()),
                     usage_fetched_at: entry.and_then(|entry| entry.fetched_at),
                     usage_error: entry.and_then(|entry| {
+                        if let Some(owner) = foreign_login(entry, slot) {
+                            return Some(format!(
+                                "Holds {owner}'s login, not this account's — sign this account in again"
+                            ));
+                        }
+                        if error_outlived_by_save(entry, slot) {
+                            return None;
+                        }
                         usage_error_message(
                             harness,
                             slot.store_key.as_deref(),
@@ -3775,6 +3822,15 @@ impl AgentAccounts {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok());
         let mut full = slot.clone();
+        // New credentials are a new save, whoever wrote them (a sign-in, a
+        // refresh that worked): a verdict an older check made about the
+        // login (a refusal) no longer stands (see `error_outlived_by_save`).
+        if let Some(existing) = existing.as_ref()
+            && existing.credentials != full.credentials
+            && full.saved_at <= existing.saved_at
+        {
+            full.saved_at = now_ms().max(existing.saved_at + 1);
+        }
         full.created_at = existing
             .and_then(|e| e.created_at.or(Some(e.saved_at)))
             .or(slot.created_at)
@@ -3805,6 +3861,9 @@ impl AgentAccounts {
         let mut others: Vec<Claimed> = Vec::new();
         let mut claude: Vec<Claimed> = Vec::new();
         let mut claimed = Vec::new();
+        // Claude logins not yet checked for whose they are: (cache key,
+        // credentials fingerprint, access token, the slot's account).
+        let mut owner_checks: Vec<(String, String, String, String)> = Vec::new();
         {
             let usage = lock(&self.inner.usage);
             let mut inflight = lock(&self.inner.inflight_probes);
@@ -3837,6 +3896,15 @@ impl AgentAccounts {
                     continue;
                 }
                 claimed.push(key.clone());
+                if harness == HarnessId::ClaudeCode
+                    && usage.get(&key).and_then(|e| e.owner_checked.as_deref())
+                        != Some(credentials.as_str())
+                    && let Some(access) = logins::oauth(&slot.credentials)
+                        .and_then(|o| str_field(o, "accessToken"))
+                    && logins::expires_at(&slot.credentials).is_none_or(|at| at > now)
+                {
+                    owner_checks.push((key.clone(), credentials.clone(), access, slot.account_key.clone()));
+                }
                 let probe = (harness, slot, active, key, credentials);
                 if harness == HarnessId::ClaudeCode {
                     claude.push(probe);
@@ -3881,6 +3949,16 @@ impl AgentAccounts {
         };
         let (mut results, claude_results) = futures::future::join(concurrent, one_by_one).await;
         results.extend(claude_results);
+        // Whose each new Claude login is: a slot holding another account's
+        // token (an overwrite, a stamp taken for a sign-in) would otherwise
+        // be rotated onto as if it were its own account, double-counting the
+        // other one. One profile call per login, never repeated for it.
+        let mut owners = Vec::new();
+        for (key, credentials, access, account_key) in owner_checks {
+            if let Some((owner, email)) = self.claude_token_owner(&access).await {
+                owners.push((key, credentials, owner != account_key, email));
+            }
+        }
         let now = now_ms();
         let mut usage = lock(&self.inner.usage);
         for (key, credentials, result) in results {
@@ -3888,6 +3966,14 @@ impl AgentAccounts {
                 .entry(key)
                 .or_default()
                 .record(result, credentials, now);
+        }
+        for (key, credentials, foreign, email) in owners {
+            let entry = usage.entry(key).or_default();
+            if foreign {
+                tracing::warn!(owner = %email, "a saved Claude login belongs to another account; not rotating onto it");
+            }
+            entry.foreign = foreign.then(|| ForeignLogin { credentials: credentials.clone(), email });
+            entry.owner_checked = Some(credentials);
         }
         let live: std::collections::HashSet<String> = targets
             .iter()
@@ -3932,6 +4018,89 @@ impl AgentAccounts {
         // 400 is what a refused Claude refresh answers; a bare 401 is not
         // taken for a dead login.
         self.note_signin_failure(harness, &slot, ProbeError::Unauthorized { status: 400 });
+    }
+
+    /// A run that started with `credential` was stopped by the provider's
+    /// limit reply (`message`): the account it ran on counts as full for the
+    /// window the reply names until the reset it names (or, when it names
+    /// none, the window's last known reset), overriding every usage number,
+    /// a fresher probe's included. Rotation never picks it meanwhile, and
+    /// the accounts page shows it full. `true` when `chat_id` has another
+    /// account to run on now, so the blocked turn can be retried there.
+    pub(crate) async fn note_run_limited(
+        &self,
+        harness: HarnessId,
+        chat_id: &str,
+        credential: &str,
+        message: &str,
+    ) -> bool {
+        let Some(reply) = limit_reply::parse(message, chrono::Utc::now()) else {
+            return false;
+        };
+        let slot_id = if credential == rotation::LIVE {
+            self.live_account_key(harness, None)
+                .await
+                .map(|key| slot_id_for(harness, &key))
+        } else {
+            credential
+                .strip_prefix("login:")
+                .or_else(|| credential.strip_prefix("rotation:").and_then(|r| r.split(':').next()))
+                .map(str::to_owned)
+        };
+        let Some(slot) = slot_id.and_then(|id| self.read_slot(harness, &id)) else {
+            return false;
+        };
+        let resets_at = reply
+            .resets_at
+            .or_else(|| self.limit_fallback_reset(harness, &slot, reply.window));
+        tracing::warn!(chat = %chat_id, slot = %slot.id, window = ?reply.window, ?resets_at,
+            "a run hit its account's limit; the account counts as full until it resets");
+        self.report_limit_window(harness, &slot.id, resets_at, reply.window.label());
+        self.has_room_elsewhere(harness, &slot.id)
+    }
+
+    /// When a limit with no reset named most likely lifts: the window's last
+    /// known reset, else a window's length (a week's limit: a day, then it
+    /// is tried again), else `None` (the default cooldown).
+    fn limit_fallback_reset(
+        &self,
+        harness: HarnessId,
+        slot: &Slot,
+        window: limit_reply::LimitWindow,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        use limit_reply::LimitWindow;
+        let now = chrono::Utc::now();
+        let windows = lock(&self.inner.usage)
+            .get(&usage_key(harness, &slot.account_key))
+            .and_then(|entry| entry.usage.as_ref())
+            .map(|usage| usage.windows.clone())
+            .unwrap_or_default();
+        let known = windows
+            .iter()
+            .filter(|w| match window.label() {
+                Some(label) => w.label == label,
+                None => w.used_fraction >= rotation::EXHAUSTED_FRACTION,
+            })
+            .filter_map(|w| w.resets_at)
+            .filter(|at| *at > now)
+            .max();
+        known.or_else(|| match window {
+            LimitWindow::FiveHour => Some(now + chrono::Duration::hours(5)),
+            LimitWindow::Week => Some(now + chrono::Duration::hours(24)),
+            LimitWindow::Other => None,
+        })
+    }
+
+    /// Whether rotation has an account other than `slot_id` a chat can run
+    /// on now: signed in, and not reported out of usage.
+    fn has_room_elsewhere(&self, harness: HarnessId, slot_id: &str) -> bool {
+        if !self.rotation_enabled(harness) {
+            return false;
+        }
+        let state = lock(&self.inner.rotation);
+        self.rotation_candidates(harness, &state, &[], None)
+            .iter()
+            .any(|(slot, c)| slot.id != slot_id && c.usable && !c.limited)
     }
 
     /// A run (not a probe) found `slot`'s login refused: record it where the
@@ -5073,11 +5242,15 @@ fn error_needs_signin(harness: HarnessId, active: bool, error: &ProbeError) -> b
 /// refresh that worked) replaces them, which clears the flag at once rather
 /// than at the next probe.
 fn entry_needs_signin(entry: &UsageEntry, harness: HarnessId, active: bool, slot: &Slot) -> bool {
-    entry
+    // The same rule rotation follows (see `rotation::rejected`): a refusal
+    // holds until a check succeeds or the account is saved again; a token
+    // that merely changed under it proves nothing.
+    let refused = entry
         .error
         .as_ref()
         .is_some_and(|error| error_needs_signin(harness, active, error))
-        && entry.credentials.as_deref() == Some(credentials_fingerprint(&slot.credentials).as_str())
+        && !error_outlived_by_save(entry, slot);
+    refused || (!active && foreign_login(entry, slot).is_some())
 }
 
 /// A short digest of a slot's credential blob — tells "same token that was

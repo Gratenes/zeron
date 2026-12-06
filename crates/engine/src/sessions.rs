@@ -6422,6 +6422,22 @@ fn finish_segment_withholding<'a>(
     Ok(None)
 }
 
+/// What a run relaunched on another account after its own hit its usage
+/// limit is told.
+const LIMIT_RELAUNCH_PROMPT: &str = "Your Claude account hit its usage limit part-way through, \
+    and this chat has moved to another account. Carry on with what you were doing.";
+
+/// The limit reply a run's errored turn ended on, if it ended on one: its
+/// error, or a limit error the turn showed before ending. `None`: the turn
+/// failed for another reason.
+fn limit_relaunch_text(done_error: Option<&str>, saw_limit: Option<&str>) -> Option<String> {
+    use zeron_proto::run_errors::{ProviderProblem, provider_problem};
+    done_error
+        .filter(|e| provider_problem(e) == Some(ProviderProblem::LimitReached))
+        .or(saw_limit)
+        .map(str::to_owned)
+}
+
 /// What a run relaunched after its login was refused is told.
 const AUTH_RELAUNCH_PROMPT: &str = "Your Claude sign-in was refused part-way through, and has been \
     renewed. Carry on with what you were doing.";
@@ -7182,6 +7198,9 @@ async fn drive_run(
     // The run was refused its login (see `auth_relaunch_due`), and how many
     // turns of it have ended: the safety net's evidence.
     let mut saw_auth_error = false;
+    // The provider's limit reply this turn, in its words (see
+    // `limit_relaunch`).
+    let mut saw_limit_error: Option<String> = None;
     let mut dones_seen = 0u32;
     // Liveness heartbeat: this loop RUNNING is proof the harness stream is
     // open, so freshness must not depend on events arriving. Silent stretches
@@ -8176,6 +8195,65 @@ async fn drive_run(
                 == Some(zeron_proto::run_errors::ProviderProblem::SignedOut)
         {
             saw_auth_error = true;
+        }
+        if let AgentEvent::Error { message } = &event
+            && zeron_proto::run_errors::provider_problem(message)
+                == Some(zeron_proto::run_errors::ProviderProblem::LimitReached)
+        {
+            saw_limit_error = Some(message.clone());
+        }
+
+        // A turn the provider's limit reply stopped: that reply beats every
+        // usage number, so the account it ran on is recorded full until the
+        // reset the reply names, and rotation stops picking it. When the chat
+        // has another account to run on now, the blocked turn is relaunched
+        // ONCE there, resumed. See `limit_relaunch_text`.
+        if let AgentEvent::Done {
+            status: DoneStatus::Errored,
+            error,
+            ..
+        } = &event
+            && let Some(limit) = limit_relaunch_text(error.as_deref(), saw_limit_error.as_deref())
+            && let Some(started_with) = inner.run_credential(&chat_id)
+        {
+            let moved = inner
+                .registry
+                .run_limited(harness_id, &chat_id, &started_with, &limit)
+                .await;
+            if moved
+                && !resume_state.startup_retry
+                && !interrupted
+                && let Some(mut retry) = retry_request.take()
+            {
+                if resume_state.idle || dones_seen > 0 || self_continued_turn || !folded.is_empty() {
+                    retry.prompt = LIMIT_RELAUNCH_PROMPT.into();
+                }
+                tracing::warn!(chat = %chat_id, credential = %started_with,
+                    "the run's account hit its limit; relaunching it once on another account");
+                inner.remove_run(&chat_id, &run_id);
+                let engine = SessionsEngine { inner: inner.clone() };
+                let chat = chat_id.clone();
+                let message_id = if resume_state.idle {
+                    latest_user_entry_id(&doc.read_entries().unwrap_or_default())
+                        .unwrap_or_else(|| resume_state.user_message_id.clone())
+                } else {
+                    resume_state.user_message_id.clone()
+                };
+                let stops_seen = inner.user_stop_count(&chat_id);
+                tokio::spawn(async move {
+                    if let Err(err) = engine
+                        .dispatch_with(&chat, harness_id, retry, Some(message_id), true, 0, Some(stops_seen))
+                        .await
+                    {
+                        tracing::error!(chat = %chat, error = %err, "limit relaunch dispatch failed");
+                        engine.inner.set_status(&chat, SessionStatus::Errored, false);
+                    }
+                });
+                return;
+            }
+        }
+        if matches!(event, AgentEvent::Done { .. }) {
+            saw_limit_error = None;
         }
 
         // Safety net for a run on a rotated or pinned Claude account whose
@@ -9881,6 +9959,188 @@ mod tests {
         // A deadlocked run task would block runtime teardown too.
         runtime.shutdown_background();
         relaunched
+    }
+
+    /// A Claude run whose first turn the provider's limit reply stops.
+    struct LimitFixture {
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    const LIMIT_REPLY: &str = "You've hit your 5-hour limit · resets 5am (UTC)";
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for LimitFixture {
+        fn id(&self) -> HarnessId {
+            HarnessId::ClaudeCode
+        }
+        fn display_name(&self) -> &str {
+            "Offline limit fixture"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: zeron_harness::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            use futures::StreamExt;
+            let attempt = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.prompts.lock().unwrap().push(request.prompt.clone());
+            let started = AgentEvent::SessionStarted {
+                harness: HarnessId::ClaudeCode,
+                model: "fixture".into(),
+                tools: vec![],
+                cwd: request.cwd,
+                session_id: "native-thread".into(),
+                assistant_message_id: format!("fixture-{attempt}"),
+            };
+            let rest = if attempt == 0 {
+                vec![
+                    AgentEvent::Error { message: LIMIT_REPLY.into() },
+                    AgentEvent::Done {
+                        status: zeron_proto::DoneStatus::Errored,
+                        result: None,
+                        error: None,
+                        session_id: None,
+                    },
+                ]
+            } else {
+                vec![AgentEvent::Done {
+                    status: zeron_proto::DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }]
+            };
+            Ok(futures::stream::iter(std::iter::once(started).chain(rest).map(Ok))
+                .chain(futures::stream::pending())
+                .boxed())
+        }
+    }
+
+    /// Records what `run_limited` was told; answers whether another account
+    /// has room.
+    struct LimitEnvironment {
+        room_elsewhere: bool,
+        told: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+    #[async_trait::async_trait]
+    impl crate::registry::RunEnvironment for LimitEnvironment {
+        async fn prepare(
+            &self,
+            _harness: HarnessId,
+            _chat_id: Option<&str>,
+            _request: &mut RunRequest,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn credential(&self, _harness: HarnessId, _chat_id: Option<&str>) -> Option<String> {
+            Some("login:emma".into())
+        }
+        async fn run_limited(&self, _harness: HarnessId, chat_id: &str, credential: &str, message: &str) -> bool {
+            self.told
+                .lock()
+                .unwrap()
+                .push((chat_id.into(), credential.into(), message.into()));
+            self.room_elsewhere
+        }
+    }
+
+    /// Dispatches a run its account's limit reply stops; how many runs it
+    /// took, what `run_limited` was told and the prompts each run got.
+    fn limited_run(room_elsewhere: bool) -> (usize, Vec<(String, String, String)>, Vec<String>) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, seen_told) = (runs.clone(), told.clone());
+        runtime.block_on({
+            let (runs, prompts, told) = (runs.clone(), prompts.clone(), told.clone());
+            async move {
+                let temp = tempfile::tempdir().unwrap();
+                let registry = crate::HarnessRegistry::new();
+                registry.register(Arc::new(LimitFixture { runs, prompts }));
+                registry.set_run_environment(Arc::new(LimitEnvironment { room_elsewhere, told }));
+                let core = crate::EngineCore::assemble_with_profile(
+                    crate::EngineProfile::local(temp.path()).unwrap(),
+                    Arc::new(registry),
+                    HarnessId::ClaudeCode,
+                    None,
+                )
+                .unwrap();
+                core.workspace
+                    .create_chat("c1", None, Some(&core.device_id), None, None)
+                    .unwrap();
+                core.sessions
+                    .dispatch("c1", HarnessId::ClaudeCode, request(), None)
+                    .await
+                    .unwrap();
+                // The limit is recorded, then (with room) the relaunch runs.
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while seen_told.lock().unwrap().is_empty()
+                        || (room_elsewhere && seen.load(std::sync::atomic::Ordering::SeqCst) < 2)
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await;
+                // Long enough for a wrong relaunch to show.
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+        });
+        runtime.shutdown_background();
+        let runs = runs.load(std::sync::atomic::Ordering::SeqCst);
+        let told = told.lock().unwrap().clone();
+        let prompts = prompts.lock().unwrap().clone();
+        (runs, told, prompts)
+    }
+
+    #[test]
+    fn a_turn_a_limit_reply_stopped_is_recorded_and_retried_on_another_account() {
+        let (runs, told, prompts) = limited_run(true);
+        assert_eq!(
+            told,
+            vec![("c1".to_string(), "login:emma".to_string(), LIMIT_REPLY.to_string())],
+            "the account it ran on is told of the limit, in the provider's words"
+        );
+        assert_eq!(runs, 2, "the blocked turn is retried once, on the new account");
+        // The turn already showed the limit error: the resumed session is
+        // told to carry on, as after a refused login.
+        assert_eq!(prompts[1], LIMIT_RELAUNCH_PROMPT);
+    }
+
+    #[test]
+    fn a_limited_turn_with_no_other_account_is_recorded_but_not_retried() {
+        let (runs, told, _) = limited_run(false);
+        assert_eq!(told.len(), 1);
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn only_a_limit_reply_counts_as_one() {
+        assert_eq!(
+            limit_relaunch_text(Some("Claude weekly limit reached — the turn was blocked."), None).as_deref(),
+            Some("Claude weekly limit reached — the turn was blocked.")
+        );
+        assert_eq!(limit_relaunch_text(None, Some(LIMIT_REPLY)).as_deref(), Some(LIMIT_REPLY));
+        assert_eq!(limit_relaunch_text(Some("Harness exited with status 1"), None), None);
+        assert_eq!(limit_relaunch_text(None, None), None);
     }
 
     #[test]

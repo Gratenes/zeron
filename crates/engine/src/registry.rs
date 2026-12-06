@@ -142,6 +142,15 @@ pub trait RunEnvironment: Send + Sync {
     /// the next run of a chat pinned there doesn't start on it.
     async fn run_refused(&self, _harness: HarnessId, _credential: &str) {}
 
+    /// A run of `harness` that started with `credential` was stopped by the
+    /// provider's limit reply (`message`, its words): the account it ran on
+    /// counts as full until the reset the reply names, whatever its usage
+    /// numbers say. `true`: the chat now has another account to run on, so
+    /// the blocked turn may be retried there.
+    async fn run_limited(&self, _harness: HarnessId, _chat_id: &str, _credential: &str, _message: &str) -> bool {
+        false
+    }
+
     /// A run of `harness` that started with `credential` reported the
     /// subscription's usage (see [`zeron_proto::AgentEvent::PlanUsage`]).
     async fn record_usage(
@@ -375,6 +384,17 @@ impl HarnessRegistry {
         for environment in self.environments() {
             environment.run_refused(harness, credential).await;
         }
+    }
+
+    /// Tell every provider a run that started with `credential` was stopped
+    /// by a limit reply. `true` when one of them has another account for the
+    /// chat now (see [`RunEnvironment::run_limited`]).
+    pub async fn run_limited(&self, harness: HarnessId, chat_id: &str, credential: &str, message: &str) -> bool {
+        let mut moved = false;
+        for environment in self.environments() {
+            moved |= environment.run_limited(harness, chat_id, credential, message).await;
+        }
+        moved
     }
 
     /// Hand a run's reported subscription usage to every provider (the

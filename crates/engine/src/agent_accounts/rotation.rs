@@ -112,7 +112,8 @@ use zeron_proto::{
 use super::stores::{DEVIN_SERVERS, HostPolicy, devin_api_key, trusted_base};
 use super::{
     AgentAccounts, CURSOR_DEFAULT_BACKEND, CURSOR_DOMAINS, EngineError, ProbeError, Slot,
-    UsageEntry, credentials_fingerprint, cursor_key_usable, lock, now_ms, parse_codex_auth,
+    UsageEntry, credentials_fingerprint, cursor_key_usable, error_outlived_by_save,
+    foreign_login, lock, now_ms, parse_codex_auth,
     read_json, str_field, usage_key, write_file_atomic,
 };
 
@@ -223,6 +224,10 @@ pub(super) struct RotationState {
     /// of usage, as a provider reply said ([`AgentAccounts::report_limit`]).
     #[serde(default)]
     limited: HashMap<HarnessId, HashMap<String, i64>>,
+    /// harness → account id → the usage window the limit reply named
+    /// ("Session", "Week"), for the accounts page to show it full.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    limited_windows: HashMap<HarnessId, HashMap<String, String>>,
     /// Per-device mechanism overrides (not persisted: whoever provides one
     /// installs it at startup).
     #[serde(skip)]
@@ -466,6 +471,9 @@ impl RotationState {
         if let Some(limited) = self.limited.get_mut(&harness) {
             limited.remove(account_id);
         }
+        if let Some(windows) = self.limited_windows.get_mut(&harness) {
+            windows.remove(account_id);
+        }
     }
 
     fn prune(&mut self, now: i64) {
@@ -485,6 +493,11 @@ impl RotationState {
             limited.retain(|_, until| *until > now);
         }
         self.limited.retain(|_, limited| !limited.is_empty());
+        let limited = &self.limited;
+        for (harness, windows) in self.limited_windows.iter_mut() {
+            windows.retain(|id, _| limited.get(harness).is_some_and(|l| l.contains_key(id)));
+        }
+        self.limited_windows.retain(|_, windows| !windows.is_empty());
     }
 }
 
@@ -499,6 +512,9 @@ pub(crate) struct Candidate {
     /// The binding limit: the fullest usage window that hasn't reset yet
     /// (`None`: no usage known — treated as headroom).
     pub used: Option<f32>,
+    /// A provider's limit reply said it is out of usage, and that hasn't
+    /// reset yet: never picked, whatever its usage numbers say.
+    pub limited: bool,
 }
 
 impl Candidate {
@@ -535,7 +551,7 @@ pub(crate) fn pick(candidates: &[Candidate], cursor: Option<&str>) -> Option<usi
         .map_or(0, |at| at + 1);
     let order: Vec<usize> = (0..candidates.len())
         .map(|i| (start + i) % candidates.len())
-        .filter(|&i| candidates[i].usable)
+        .filter(|&i| candidates[i].usable && !candidates[i].limited)
         .collect();
     order
         .iter()
@@ -704,7 +720,7 @@ impl AgentAccounts {
     /// subscription logins holding a token, with what selection needs.
     /// `state` supplies reported limits; `exclude`d accounts count as
     /// unusable. `pool` narrows to one provider store ([`rotation_pools`]).
-    fn rotation_candidates(
+    pub(super) fn rotation_candidates(
         &self,
         harness: HarnessId,
         state: &RotationState,
@@ -723,16 +739,16 @@ impl AgentAccounts {
                 let probed = entry
                     .and_then(|entry| entry.usage.as_ref())
                     .and_then(|usage| binding_usage(&usage.windows, now));
+                let limited = state.limited_until(harness, &slot.id, now).is_some();
                 let candidate = Candidate {
                     id: slot.id.clone(),
                     usable: !exclude.contains(&slot.id)
                         && !key_expired(harness, &slot.credentials)
-                        && entry.is_none_or(|entry| !rejected(entry, &slot.credentials)),
-                    // A limit a provider reply reported outranks the probe.
-                    used: match state.limited_until(harness, &slot.id, now) {
-                        Some(_) => Some(1.0),
-                        None => probed,
-                    },
+                        && entry.is_none_or(|entry| !rejected(entry, &slot)),
+                    // A limit a provider reply reported outranks the probe,
+                    // even a fresher one that reads lower.
+                    used: if limited { Some(1.0) } else { probed },
+                    limited,
                 };
                 (slot, candidate)
             })
@@ -820,9 +836,12 @@ impl AgentAccounts {
         }
         let keep = pinned.filter(|(_, c)| {
             // Out of usage while another account has room: move on (unless
-            // the chat's history only works there).
+            // the chat's history only works there). An account a limit reply
+            // reported full is never kept: the next pick, or none.
             c.usable
-                && (bound || !(c.exhausted() && only.iter().any(|o| o.usable && !o.exhausted())))
+                && (bound
+                    || (!c.limited
+                        && !(c.exhausted() && only.iter().any(|o| o.usable && !o.exhausted()))))
         });
         let mut changed = false;
         let slot = match keep {
@@ -1102,6 +1121,18 @@ impl AgentAccounts {
         account_id: &str,
         resets_at: Option<chrono::DateTime<chrono::Utc>>,
     ) {
+        self.report_limit_window(harness, account_id, resets_at, None);
+    }
+
+    /// [`Self::report_limit`] naming the usage window that ran out (its
+    /// label on the accounts page), which then shows full until the reset.
+    pub(crate) fn report_limit_window(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+        resets_at: Option<chrono::DateTime<chrono::Utc>>,
+        window: Option<&str>,
+    ) {
         let now = now_ms();
         let until = resets_at
             .map(|at| at.timestamp_millis())
@@ -1113,8 +1144,81 @@ impl AgentAccounts {
             .entry(harness)
             .or_default()
             .insert(account_id.to_string(), until);
+        let windows = state.limited_windows.entry(harness).or_default();
+        match window {
+            Some(window) => {
+                windows.insert(account_id.to_string(), window.to_string());
+            }
+            None => {
+                windows.remove(account_id);
+            }
+        }
         self.persist_rotation(&state);
         tracing::info!(harness = ?harness, account = %account_id, until, "account reported out of usage");
+    }
+
+    /// Forget every reported limit (tests: a limit that has reset).
+    #[cfg(test)]
+    pub(super) fn clear_limits(&self) {
+        let mut state = lock(&self.inner.rotation);
+        state.limited.clear();
+        state.limited_windows.clear();
+    }
+
+    /// Until when a limit reply has `account_id` full, and which window it
+    /// named (`None` window: the account as a whole).
+    pub(super) fn limited_view(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+    ) -> Option<(i64, Option<String>)> {
+        let state = lock(&self.inner.rotation);
+        let until = state.limited_until(harness, account_id, now_ms())?;
+        let window = state
+            .limited_windows
+            .get(&harness)
+            .and_then(|w| w.get(account_id))
+            .cloned();
+        Some((until, window))
+    }
+
+    /// `slot`'s usage windows as the accounts page shows them: a window a
+    /// limit reply reported full reads full until its reset, whatever the
+    /// probe said (a limit with no window named fills the fullest one). A
+    /// slot holding another account's login shows none: they'd be that
+    /// account's numbers.
+    pub(super) fn windows_with_limit(
+        &self,
+        harness: HarnessId,
+        slot: &Slot,
+        mut windows: Vec<AgentUsageWindow>,
+        foreign: bool,
+    ) -> Vec<AgentUsageWindow> {
+        if foreign {
+            return Vec::new();
+        }
+        let Some((until, window)) = self.limited_view(harness, &slot.id) else {
+            return windows;
+        };
+        let resets_at = chrono::DateTime::from_timestamp_millis(until);
+        let at = match window.as_deref() {
+            Some(label) => windows.iter().position(|w| w.label == label),
+            None => (0..windows.len()).max_by(|&a, &b| {
+                windows[a].used_fraction.total_cmp(&windows[b].used_fraction)
+            }),
+        };
+        match at {
+            Some(at) => {
+                windows[at].used_fraction = 1.0;
+                windows[at].resets_at = resets_at;
+            }
+            None => windows.push(AgentUsageWindow {
+                label: window.unwrap_or_else(|| "Limit".into()),
+                used_fraction: 1.0,
+                resets_at,
+            }),
+        }
+        windows
     }
 
     /// A provider refused `account_id`'s token: it is signed out for
@@ -1528,11 +1632,18 @@ fn unsupported_note(harness: HarnessId) -> &'static str {
 
 /// Whether the account's last probe found THESE credentials rejected (a
 /// re-login or refresh since makes it usable again).
-fn rejected(entry: &UsageEntry, credentials: &serde_json::Value) -> bool {
-    matches!(
+/// Whether rotation must skip `slot` for a refused login. A refusal stands
+/// until something says the login works again: a check that succeeds (it
+/// clears the error), or a newer save of the account (a sign-in) than the
+/// refusal. A token that merely changed under it (a folder the CLI or a
+/// reseed rewrote) proves nothing, so it doesn't clear it. A slot found
+/// holding another account's login is skipped the same way.
+fn rejected(entry: &UsageEntry, slot: &Slot) -> bool {
+    let refused = matches!(
         entry.error,
         Some(ProbeError::Unauthorized { .. } | ProbeError::NoCredentials { .. })
-    ) && entry.credentials.as_deref() == Some(credentials_fingerprint(credentials).as_str())
+    ) && !error_outlived_by_save(entry, slot);
+    refused || foreign_login(entry, slot).is_some()
 }
 
 // ── spawn-time environment ──────────────────────────────────────────────────

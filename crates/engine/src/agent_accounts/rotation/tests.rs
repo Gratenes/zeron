@@ -18,6 +18,7 @@ fn candidate(id: &str, usable: bool, used: Option<f32>) -> Candidate {
         id: id.into(),
         usable,
         used,
+        limited: false,
     }
 }
 
@@ -1170,5 +1171,222 @@ async fn a_rejected_account_is_skipped_until_it_signs_in_again() {
             .await
             .unwrap();
         assert_eq!(&lease.account_id, id, "{chat}");
+    }
+}
+
+// ── limit replies ───────────────────────────────────────────────────────────
+
+/// A fresh probe reading for `slot`'s windows.
+fn probed(accounts: &AgentAccounts, slot: &Slot, session: f32, week: f32) {
+    let now = chrono::Utc::now();
+    lock(&accounts.inner.usage).insert(
+        usage_key(slot.harness, &slot.account_key),
+        UsageEntry {
+            usage: Some(UsageSnapshot {
+                windows: vec![
+                    AgentUsageWindow {
+                        label: "Session".into(),
+                        used_fraction: session,
+                        resets_at: Some(now + chrono::Duration::hours(3)),
+                    },
+                    AgentUsageWindow {
+                        label: "Week".into(),
+                        used_fraction: week,
+                        resets_at: Some(now + chrono::Duration::days(3)),
+                    },
+                ],
+                plan_label: None,
+                codex_reset_credits: None,
+            }),
+            fetched_at: Some(now_ms()),
+            checked_at: now_ms(),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn an_account_a_limit_reply_reported_full_is_never_picked() {
+    // Its stale probe reads 26%: the reply still wins.
+    let mut limited = candidate("a", true, Some(0.26));
+    limited.limited = true;
+    let candidates = [limited.clone(), candidate("b", true, Some(0.90))];
+    assert_eq!(ids(&candidates, pick(&candidates, None)), Some("b"));
+    // Every other account out too: none at all, never the limited one.
+    let candidates = [limited, candidate("b", false, Some(0.1))];
+    assert_eq!(pick(&candidates, None), None);
+}
+
+#[tokio::test]
+async fn a_limit_reply_beats_stale_and_fresher_usage_numbers_and_moves_the_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let env = AccountsRunEnvironment(accounts.clone());
+    let ids = claude_accounts(&accounts, 2);
+    let slots = accounts.read_slots(HarnessId::ClaudeCode);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    // A stale probe: 26% / 65%.
+    probed(&accounts, &slots[0], 0.26, 0.65);
+    assert_eq!(claude_token(&env, "chat-1").await.as_deref(), Some("token-0"));
+
+    // The run on it is stopped by the CLI's limit reply.
+    let reply = "You've hit your 5-hour limit · resets 5am (UTC)";
+    let moved = accounts
+        .note_run_limited(HarnessId::ClaudeCode, "chat-1", &format!("login:{}", ids[0]), reply)
+        .await;
+    assert!(moved, "another account has room: the turn may be retried there");
+    assert_eq!(claude_token(&env, "chat-1").await.as_deref(), Some("token-1"));
+
+    // A fresher probe that reads lower doesn't lift it before the reset.
+    probed(&accounts, &slots[0], 0.05, 0.10);
+    assert_eq!(claude_token(&env, "chat-2").await.as_deref(), Some("token-1"));
+    assert_eq!(claude_token(&env, "chat-1").await.as_deref(), Some("token-1"));
+
+    let expected = super::super::limit_reply::parse(reply, chrono::Utc::now())
+        .unwrap()
+        .resets_at
+        .unwrap();
+    let snapshot = accounts.list(false).await.unwrap();
+    let row = snapshot.accounts.iter().find(|a| a.id == ids[0]).unwrap();
+    let session = row.usage_windows.iter().find(|w| w.label == "Session").unwrap();
+    assert_eq!(session.used_fraction, 1.0, "shown full, whatever the probe says");
+    assert_eq!(session.resets_at, Some(expected));
+    let rotation = snapshot.rotation_for(HarnessId::ClaudeCode).unwrap();
+    assert_eq!(rotation.next_account_id.as_deref(), Some(ids[1].as_str()));
+    let skip = rotation.skipped.iter().find(|s| s.account_id == ids[0]).unwrap();
+    assert_eq!(skip.reason, "Usage limit");
+    assert_eq!(skip.until, Some(expected.timestamp_millis()));
+}
+
+#[tokio::test]
+async fn a_limit_reply_without_a_reset_lasts_until_the_windows_known_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let ids = claude_accounts(&accounts, 2);
+    let slots = accounts.read_slots(HarnessId::ClaudeCode);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    probed(&accounts, &slots[0], 0.30, 0.40);
+    let week_reset = lock(&accounts.inner.usage)
+        .get(&usage_key(HarnessId::ClaudeCode, &slots[0].account_key))
+        .and_then(|e| e.usage.as_ref())
+        .and_then(|u| u.windows.iter().find(|w| w.label == "Week"))
+        .and_then(|w| w.resets_at)
+        .unwrap();
+    accounts
+        .note_run_limited(
+            HarnessId::ClaudeCode,
+            "chat-1",
+            &format!("login:{}", ids[0]),
+            "Claude weekly limit reached — the turn was blocked. Try again after it resets.",
+        )
+        .await;
+    assert_eq!(
+        accounts.limited_view(HarnessId::ClaudeCode, &ids[0]),
+        Some((week_reset.timestamp_millis(), Some("Week".to_string())))
+    );
+    // Not a limit reply at all: nothing is recorded.
+    assert!(
+        !accounts
+            .note_run_limited(HarnessId::ClaudeCode, "chat-1", &format!("login:{}", ids[1]), "Harness exited with status 1")
+            .await
+    );
+    assert_eq!(accounts.limited_view(HarnessId::ClaudeCode, &ids[1]), None);
+}
+
+#[tokio::test]
+async fn a_signed_out_account_is_never_the_next_pick_until_it_is_signed_in_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let env = AccountsRunEnvironment(accounts.clone());
+    let ids = claude_accounts(&accounts, 3);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    let b = accounts.read_slot(HarnessId::ClaudeCode, &ids[1]).unwrap();
+    // Its login was refused, then its token changed under it (the CLI or a
+    // reseed rewrote the folder): that proves nothing about the login.
+    lock(&accounts.inner.usage).insert(
+        usage_key(HarnessId::ClaudeCode, &b.account_key),
+        UsageEntry {
+            error: Some(ProbeError::Unauthorized { status: 400 }),
+            credentials: Some("an-older-token".into()),
+            checked_at: now_ms() + 1,
+            ..Default::default()
+        },
+    );
+    assert_eq!(claude_token(&env, "chat-1").await.as_deref(), Some("token-0"));
+    let snapshot = accounts.list(false).await.unwrap();
+    let rotation = snapshot.rotation_for(HarnessId::ClaudeCode).unwrap();
+    assert_eq!(rotation.next_account_id.as_deref(), Some(ids[2].as_str()), "b is skipped");
+    let row = snapshot.accounts.iter().find(|a| a.id == ids[1]).unwrap();
+    assert!(row.needs_signin, "the page and rotation agree it is signed out");
+    assert_eq!(claude_token(&env, "chat-2").await.as_deref(), Some("token-2"));
+
+    // Signed in again (a newer save than the refusal): usable at once, and
+    // the old probe's "Signed out" is gone.
+    let mut again = b.clone();
+    again.saved_at = now_ms() + 10;
+    accounts.write_slot(&again).unwrap();
+    let snapshot = accounts.list(false).await.unwrap();
+    let row = snapshot.accounts.iter().find(|a| a.id == ids[1]).unwrap();
+    assert!(!row.needs_signin);
+    assert_eq!(row.usage_error, None);
+    // Back in the round-robin: after the cursor's wrap, b's turn comes.
+    assert_eq!(claude_token(&env, "chat-3").await.as_deref(), Some("token-0"));
+    assert_eq!(claude_token(&env, "chat-4").await.as_deref(), Some("token-1"));
+}
+
+/// Anthropic's profile endpoint, answering that every token is `uuid`'s.
+async fn profile_server(uuid: &'static str) -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let url = format!("http://{}/profile", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let body = format!(
+                r#"{{"account":{{"uuid":"{uuid}","email_address":"{uuid}@example.com"}}}}"#
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_slot_holding_another_accounts_login_is_quarantined() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Every token belongs to acct-1: acct-0's slot holds acct-1's login.
+    let profile = profile_server("acct-1").await;
+    let accounts = AgentAccounts::with_endpoints(
+        AgentAccountsConfig::isolated(tmp.path()),
+        ProbeEndpoints {
+            allow_slot_refresh: false,
+            claude_profile: profile,
+            claude_usage: "http://127.0.0.1:9/usage".into(),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let env = AccountsRunEnvironment(accounts.clone());
+    let ids = claude_accounts(&accounts, 3);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    let snapshot = accounts.list(true).await.unwrap();
+
+    let foreign = snapshot.accounts.iter().find(|a| a.id == ids[0]).unwrap();
+    assert!(foreign.needs_signin);
+    assert!(
+        foreign.usage_error.as_deref().is_some_and(|e| e.contains("acct-1@example.com")),
+        "{:?}",
+        foreign.usage_error
+    );
+    assert!(foreign.usage_windows.is_empty(), "never another account's numbers");
+    let own = snapshot.accounts.iter().find(|a| a.id == ids[1]).unwrap();
+    assert!(!own.usage_error.as_deref().is_some_and(|e| e.contains("Holds")));
+    // Rotation never puts a chat on the duplicate.
+    for chat in ["chat-1", "chat-2", "chat-3"] {
+        assert_ne!(claude_token(&env, chat).await.as_deref(), Some("token-0"));
     }
 }
