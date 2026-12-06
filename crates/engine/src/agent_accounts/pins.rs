@@ -247,6 +247,24 @@ impl AgentAccounts {
         hook(harness, chat.to_owned()).await
     }
 
+    /// Whether a run of `chat` passes over its pin to `account` because a
+    /// limit reply has that account full: it runs on what rotation (or the
+    /// live login) gives it instead. A plugin's or rotation's pin is taken
+    /// back for good; the person's own choice stays, and applies again once
+    /// the limit resets.
+    pub(super) fn pin_skipped_for_limit(&self, harness: HarnessId, chat: &str, account: &str) -> bool {
+        if self.limited_view(harness, account).is_none() {
+            return false;
+        }
+        let by_user = lock(&self.inner.pins).entry(harness, chat).is_some_and(|e| e.by_user);
+        tracing::warn!(%chat, %account, by_user,
+            "a chat's pinned account is out of usage; running it on another until the limit resets");
+        if !by_user {
+            self.set_pin(harness, chat, None);
+        }
+        true
+    }
+
     /// Chats pinned to a login that needs signing in again can't run: when the
     /// account in use changes, their pins are taken back, so they follow the
     /// login now in use instead of staying on one that has to be signed in
@@ -387,6 +405,7 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         if pinnable(harness)
             && let Some(chat) = chat_id
             && let Some(account) = self.0.pin_for_run(harness, chat).await
+            && !self.0.pin_skipped_for_limit(harness, chat, &account)
         {
             let run = match self.0.pin_run(harness, &account).await {
                 Ok(run) => run,
@@ -414,7 +433,15 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
     async fn credential(&self, harness: HarnessId, chat_id: Option<&str>) -> Option<String> {
         let pinned = chat_id
             .filter(|_| pinnable(harness))
-            .and_then(|chat| lock(&self.0.inner.pins).entry(harness, chat).cloned());
+            .and_then(|chat| lock(&self.0.inner.pins).entry(harness, chat).cloned())
+            // A pin to an account out of usage is passed over, as a run of it
+            // is (see `pin_skipped_for_limit`), so both agree on the account.
+            .filter(|entry| {
+                entry
+                    .account
+                    .as_deref()
+                    .is_none_or(|account| self.0.limited_view(harness, account).is_none())
+            });
         if let Some(entry) = pinned {
             let run = match entry.account {
                 Some(account) => self.0.pin_run(harness, &account).await.ok().flatten(),
@@ -432,6 +459,10 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
 
     async fn run_refused(&self, harness: HarnessId, credential: &str) {
         self.0.note_run_refused(harness, credential);
+    }
+
+    async fn run_limited(&self, harness: HarnessId, chat_id: &str, credential: &str, message: &str) -> bool {
+        self.0.note_run_limited(harness, chat_id, credential, message).await
     }
 
     async fn record_usage(

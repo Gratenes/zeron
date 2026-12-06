@@ -1203,8 +1203,17 @@ impl Normalizer {
                 }
                 let window =
                     rate_window_label(f.rate_limit_info.rate_limit_type.as_deref().unwrap_or(""));
+                // The reset in the CLI's own words ("resets Dec 5, 8am
+                // (UTC)"), so whoever reads the error (rotation) can tell
+                // when the account has room again.
+                let when = f
+                    .rate_limit_info
+                    .resets_at
+                    .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                    .map(|at| format!("It resets {} (UTC).", at.format("%b %-d, %-I:%M%P")))
+                    .unwrap_or_else(|| "Try again after it resets.".into());
                 self.pending_limit = Some(format!(
-                    "Claude {window} limit reached — the turn was blocked. Try again after it resets."
+                    "Claude {window} limit reached — the turn was blocked. {when}"
                 ));
                 Vec::new()
             }
@@ -2807,7 +2816,10 @@ mod tests {
         assert!(matches!(
             &events[0],
             AgentEvent::Error { message } if message.starts_with("Claude weekly limit reached")
-        ));
+                // The reset the event named, in the CLI's own words, for
+                // rotation to read.
+                && message.ends_with("It resets Dec 5, 8:00am (UTC).")
+        ), "{:?}", events[0]);
         assert_eq!(done_of(&events), (DoneStatus::Errored, None));
     }
 

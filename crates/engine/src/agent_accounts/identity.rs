@@ -255,7 +255,7 @@ impl AgentAccounts {
 
     /// Who a Claude access token belongs to, from Anthropic's profile
     /// endpoint: `(account uuid, email)`. `None`: no answer.
-    async fn claude_token_owner(&self, access: &str) -> Option<(String, String)> {
+    pub(super) async fn claude_token_owner(&self, access: &str) -> Option<(String, String)> {
         let reply = self
             .inner
             .http
