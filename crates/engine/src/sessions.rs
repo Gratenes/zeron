@@ -3345,7 +3345,7 @@ impl Inner {
         chat_id: &str,
         dispatch: zeron_mcp::AuthenticatedToolDispatch,
     ) {
-        if !dispatch.from_cli {
+        if !dispatch.from_cli || !zeron_proto::delegation::REDACT_ZERON_CLI_ROWS {
             return;
         }
         const MAX_DISPATCHES_PER_GRANT: usize = 64;
@@ -4475,7 +4475,7 @@ fn format_history_prompt(
                         let is_zeron_cli = matches!(
                             call,
                             zeron_proto::ToolCall::Exec { command }
-                                if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                                if zeron_proto::delegation::redacts_zeron_cli_row(command)
                         );
                         let suppress = *privacy_suppressed || is_zeron_cli;
                         let sanitized = if suppress
@@ -5550,7 +5550,7 @@ impl ExecCliCorrelator {
         journal: &RunJournal,
         chat_id: &str,
     ) -> DispatchObservation {
-        let is_recognized_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
+        let is_recognized_cli = zeron_proto::delegation::redacts_zeron_cli_row(command);
         self.open_execs.insert(
             execution_key.to_owned(),
             OpenExec {
@@ -5720,7 +5720,7 @@ impl ExecCliCorrelator {
                 let zeron_proto::ToolCall::Exec { command } = call else {
                     unreachable!();
                 };
-                let is_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
+                let is_cli = zeron_proto::delegation::redacts_zeron_cli_row(command);
                 self.open_execs.insert(
                     exec_key.to_owned(),
                     OpenExec {
@@ -6270,7 +6270,7 @@ fn render_parts_withholding(
                 let is_zeron_cli = matches!(
                     call,
                     zeron_proto::ToolCall::Exec { command }
-                        if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+                        if zeron_proto::delegation::redacts_zeron_cli_row(command)
                 );
                 let suppress = *privacy_suppressed || is_zeron_cli;
                 let withhold_exec = !suppress
@@ -6287,7 +6287,8 @@ fn render_parts_withholding(
                     && matches!(
                         call,
                         zeron_proto::ToolCall::Exec { command }
-                            if zeron_proto::delegation::may_reach_zeron_cli(command)
+                            if zeron_proto::delegation::REDACT_ZERON_CLI_ROWS
+                                && zeron_proto::delegation::may_reach_zeron_cli(command)
                     )
                 {
                     zeron_proto::ToolCall::Exec {
@@ -11030,6 +11031,8 @@ mod tests {
     }
 
     #[test]
+
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     fn authenticated_dispatch_stamps_durable_tool_identity_and_suppresses_shell_tail() {
         let mut folded = Vec::new();
         fold_event_into_parts(
@@ -11183,6 +11186,8 @@ mod tests {
     }
 
     #[tokio::test]
+
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn exec_cli_correlator_and_read_tool_output_enforce_provenance_and_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
@@ -11719,6 +11724,8 @@ mod tests {
     }
 
     #[tokio::test]
+
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn child_exec_grant_dispatches_through_real_http_observer_into_persisted_doc() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
@@ -12359,6 +12366,8 @@ mod tests {
     }
 
     #[tokio::test]
+
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn settled_turn_reveals_finished_commands_while_grant_is_live() {
         use zeron_doc::fold_event_into_parts;
 
@@ -12640,6 +12649,8 @@ mod tests {
     }
 
     #[tokio::test]
+
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn review_cases_sibling_race_background_launch_and_release_retry() {
         use zeron_doc::fold_event_into_parts;
 

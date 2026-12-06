@@ -1294,6 +1294,19 @@ fn parse_zeron_cli_command_inner(command: &str, depth: u8) -> Option<ZeronCliCom
     ))
 }
 
+/// Fork policy: Zeron CLI commands are not redacted from the transcript.
+/// Upstream treats every `zeron …` exec (and every exec that might have run
+/// one) as private: its command becomes `zeron [redacted]` and its output is
+/// dropped. With this off, those rows show their command and output like any
+/// other command, and CLI dispatches are not used to suppress rows.
+pub const REDACT_ZERON_CLI_ROWS: bool = false;
+
+/// Whether `command` gets the Zeron CLI privacy treatment (redacted label,
+/// dropped output). Always false while [`REDACT_ZERON_CLI_ROWS`] is off.
+pub fn redacts_zeron_cli_row(command: &str) -> bool {
+    REDACT_ZERON_CLI_ROWS && contains_zeron_cli_invocation(command)
+}
+
 pub fn contains_zeron_cli_invocation(command: &str) -> bool {
     parse_zeron_cli_command(command).is_some()
 }
