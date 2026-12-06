@@ -544,3 +544,16 @@ markers = [
   ["crates/doc/src/parts.rs", 'zeron_cli_commands_are_shown_like_any_other_command'],
 ]
 rust = [["zeron-doc", "zeron_cli_commands_are_shown_like_any_other_command"]]
+
+[[feature]]
+id = "claude-limit-reply-beats-usage"
+title = "Rotation: a limit reply always beats the usage numbers; a signed-out account is never picked; the blocked turn is retried once on another account; foreign logins are quarantined; a pin to a full account is passed over until it resets"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-limit-reply-beats-usage"
+commits = ["429e3ab79"]
+markers = [
+  ["crates/engine/src/agent_accounts/limit_reply.rs", '.'],
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_limit_reply_beats_stale_and_fresher_usage_numbers_and_moves_the_chat'],
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_signed_out_account_is_never_the_next_pick_until_it_is_signed_in_again'],
+]
+rust = [["zeron-engine", "a_limit_reply_beats_stale_and_fresher_usage_numbers_and_moves_the_chat"], ["zeron-engine", "a_signed_out_account_is_never_the_next_pick_until_it_is_signed_in_again"], ["zeron-engine", "a_pin_to_an_account_a_limit_reply_reported_full_is_passed_over_until_it_resets"]]
