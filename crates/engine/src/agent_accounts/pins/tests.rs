@@ -613,3 +613,34 @@ async fn a_pin_to_an_account_a_limit_reply_reported_full_is_passed_over_until_it
     d.accounts.clear_limits();
     assert_eq!(run_token(&prepared(&env, "c2").await.unwrap()).as_deref(), Some("at-b"));
 }
+
+/// WayOfThat a0717ed8 (v66): its pin had been taken back (a row with no
+/// account), so its runs went to rotation's account (Emma), while the
+/// credential a run is recorded under still said "live". Emma's weekly limit
+/// was then pinned on the live account, Emma stayed "healthy", and the retry
+/// ran on Emma again. The credential must be the account the run is on.
+#[tokio::test]
+async fn a_taken_back_pin_runs_and_is_recorded_on_the_same_rotated_account() {
+    let d = device();
+    let env = PinRunEnvironment(d.accounts.clone());
+    let third = claude_slot("acct-c", "c@example.com", "at-c", now_ms() + 3_600_000);
+    d.accounts.write_slot(&third).unwrap();
+    d.accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    // The live account full: rotation places the chat on a saved one.
+    d.accounts.report_limit_window(
+        HarnessId::ClaudeCode,
+        &d.live,
+        Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+        Some("Week"),
+    );
+    d.accounts.set_pin(HarnessId::ClaudeCode, "c1", Some(&d.saved));
+    d.accounts.set_pin(HarnessId::ClaudeCode, "c1", None);
+    assert!(lock(&d.accounts.inner.pins).entry(HarnessId::ClaudeCode, "c1").is_some(), "a taken-back row");
+
+    let run = prepared(&env, "c1").await.unwrap();
+    let dir = run.env.get(STORE_ENV).expect("a rotated account's own login folder");
+    let credential = env.credential(HarnessId::ClaudeCode, Some("c1")).await.unwrap();
+    assert_ne!(credential, "live", "never recorded as the live login it isn't on");
+    let slot = credential.strip_prefix("login:").expect("its account's login");
+    assert!(dir.ends_with(slot), "{dir} vs {credential}");
+}

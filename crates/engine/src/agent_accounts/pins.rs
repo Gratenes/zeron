@@ -437,29 +437,24 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         AccountsRunEnvironment(self.0.clone()).prepare(harness, chat_id, request).await
     }
 
+    /// The credential a run of `chat_id` starts with: exactly what
+    /// [`Self::prepare`] gives it, step for step, or the account a limit or
+    /// refusal is recorded against (and whether a parked session is reused)
+    /// is not the one the run is on. A pin row with no account (taken back)
+    /// or whose account resolves to no login of its own (the live one) is
+    /// passed over by `prepare`, so here too: rotation's answer then stands.
     async fn credential(&self, harness: HarnessId, chat_id: Option<&str>) -> Option<String> {
-        let pinned = chat_id
+        let pinned_account = chat_id
             .filter(|_| pinnable(harness))
             .and_then(|chat| lock(&self.0.inner.pins).entry(harness, chat).cloned())
+            .and_then(|entry| entry.account)
             // A pin to an account out of usage is passed over, as a run of it
-            // is (see `pin_skipped_for_limit`), so both agree on the account.
-            .filter(|entry| {
-                entry
-                    .account
-                    .as_deref()
-                    .is_none_or(|account| self.0.limited_view(harness, account).is_none())
-            });
-        if let Some(entry) = pinned {
-            let run = match entry.account {
-                Some(account) => self.0.pin_run(harness, &account).await.ok().flatten(),
-                None => None,
-            };
-            if let Some(run) = run {
-                return Some(run.credential);
-            }
-            if harness != HarnessId::Muse {
-                return Some(self.0.claude_key().map_or_else(|| LIVE.to_owned(), |slot| slot.id));
-            }
+            // is (see `pin_skipped_for_limit`).
+            .filter(|account| self.0.limited_view(harness, account).is_none());
+        if let Some(account) = pinned_account
+            && let Some(run) = self.0.pin_run(harness, &account).await.ok().flatten()
+        {
+            return Some(run.credential);
         }
         if harness == HarnessId::ClaudeCode && let Some(slot) = self.0.claude_key() {
             return Some(slot.id);

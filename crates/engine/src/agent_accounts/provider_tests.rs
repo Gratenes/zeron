@@ -125,6 +125,7 @@ fn mocked(base: &str) -> ProbeEndpoints {
         claude_usage: format!("{base}/api/oauth/usage"),
         claude_token: format!("{base}/v1/oauth/token"),
         claude_loopback_token: format!("{base}/v1/oauth/token"),
+        claude_messages: format!("{base}/v1/messages"),
         claude_profile: format!("{base}/api/oauth/profile"),
         codex_usage: format!("{base}/backend-api/wham/usage"),
         codex_reset_credits: format!("{base}/backend-api/wham/rate-limit-reset-credits"),
