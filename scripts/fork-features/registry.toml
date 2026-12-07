@@ -534,18 +534,6 @@ markers = [
 rust = [["zeron-harness", "zeron_cli_shim_dir_precedes_the_harness_executable_dir"]]
 
 [[feature]]
-id = "zeron-cli-rows-shown"
-title = "zeron CLI exec rows (`zeron tool call …`, `zeron mcp call …`) show their command and output in the transcript like any command, not `zeron [redacted]`: REDACT_ZERON_CLI_ROWS is off (upstream #1706 and #1726 ported under it; generic secret redaction of output unchanged)"
-owner = "Zeron Management (8a6897a4)"
-branch = "fix/zeron-cli-summary-redaction"
-commits = ["640acc395"]
-markers = [
-  ["crates/proto/src/delegation.rs", 'pub const REDACT_ZERON_CLI_ROWS: bool = false;'],
-  ["crates/doc/src/parts.rs", 'zeron_cli_commands_are_shown_like_any_other_command'],
-]
-rust = [["zeron-doc", "zeron_cli_commands_are_shown_like_any_other_command"]]
-
-[[feature]]
 id = "claude-limit-reply-beats-usage"
 title = "Rotation: a limit reply always beats the usage numbers; a signed-out account is never picked; the blocked turn is retried once on another account; foreign logins are quarantined; a pin to a full account is passed over until it resets"
 owner = "Zeron Management (8a6897a4)"
