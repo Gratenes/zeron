@@ -556,3 +556,15 @@ markers = [
   ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_retry_after_the_live_logins_limit_runs_on_another_accounts_own_login'],
 ]
 rust = [["zeron-engine", "a_retry_after_the_live_logins_limit_runs_on_another_accounts_own_login"]]
+
+[[feature]]
+id = "claude-limit-retry-verified"
+title = "Rotation: a limit is recorded on the account the run was on, and the credential follows prepare; a retry checks the next account's rate-limit headers first and walks down the list, skipping accounts that turn out full"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-limit-retry-verified"
+commits = ["9e0ac5a71"]
+markers = [
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_retry_skips_a_next_account_whose_stale_numbers_hid_that_it_is_full'],
+  ["crates/engine/src/agent_accounts/limit_reply.rs", 'rate_limit_headers_say_which_window_is_full_and_when_it_resets'],
+]
+rust = [["zeron-engine", "a_retry_skips_a_next_account_whose_stale_numbers_hid_that_it_is_full"], ["zeron-engine", "rate_limit_headers_say_which_window_is_full_and_when_it_resets"], ["zeron-engine", "a_taken_back_pin_runs_and_is_recorded_on_the_same_rotated_account"]]
