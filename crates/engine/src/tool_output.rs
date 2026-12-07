@@ -39,7 +39,7 @@ pub fn read(
     let ToolCall::Exec { command } = &exchange.call else {
         return Err(ToolOutputError::NotACommand);
     };
-    if zeron_proto::delegation::contains_zeron_cli_invocation(command) {
+    if zeron_proto::delegation::redacts_zeron_cli_row(command) {
         return Err(ToolOutputError::NotACommand);
     }
     let result = exchange.result.ok_or(ToolOutputError::NotFinished)?;
@@ -325,6 +325,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     fn zeron_cli_commands_refuse_full_output_reads() {
         let (_dir, journal) = journal(&[
             exec("t1", r#"zeron tool call send_message '{"chat":"c1","text":"SECRET"}'"#),

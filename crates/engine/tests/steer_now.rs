@@ -1130,6 +1130,7 @@ async fn stop_turn_generation_scoping_preserves_next_turn_and_steers() {
 /// BEFORE publishing to the live chat event hub (and journal) so live subscribers never
 /// receive raw protected output or diff.
 #[tokio::test]
+#[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
 async fn carried_over_suppressed_tool_result_publishes_redacted_live_event() {
     struct SuppressedBgExecAgent {
         release_result: Arc<tokio::sync::Notify>,

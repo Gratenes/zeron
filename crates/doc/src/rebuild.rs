@@ -83,7 +83,7 @@ fn strip_part(chat_id: &str, part: &mut MessagePart) -> Option<SidecarPayload> {
     let is_zeron_cli = matches!(
         call,
         zeron_proto::ToolCall::Exec { command }
-            if zeron_proto::delegation::contains_zeron_cli_invocation(command)
+            if zeron_proto::delegation::redacts_zeron_cli_row(command)
     );
     if *privacy_suppressed || is_zeron_cli {
         *privacy_suppressed = true;
@@ -296,6 +296,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     fn rebuild_sanitizes_wrapped_zeron_cli_calls_and_drops_their_output() {
         let source = SessionDoc::init("chat-priv").unwrap();
         source
