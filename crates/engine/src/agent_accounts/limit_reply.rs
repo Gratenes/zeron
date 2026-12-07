@@ -77,6 +77,40 @@ pub(crate) fn parse(message: &str, now: DateTime<Utc>) -> Option<LimitReply> {
     })
 }
 
+/// What a provider reply's unified rate-limit headers say: `Some` when the
+/// account is out of usage (`anthropic-ratelimit-unified-status: rejected`),
+/// with the window that ran out and its reset; `None` when it has room or
+/// the headers say nothing.
+pub(crate) fn from_headers(headers: &reqwest::header::HeaderMap, now: DateTime<Utc>) -> Option<LimitReply> {
+    let get = |name: &str| {
+        headers
+            .get(format!("anthropic-ratelimit-unified-{name}"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    if get("status")?.trim() != "rejected" {
+        return None;
+    }
+    let full = |window: &str| {
+        get(&format!("{window}-utilization"))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .is_some_and(|used| used >= 1.0)
+    };
+    let reset = |name: &str| {
+        get(name)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .and_then(|at| DateTime::from_timestamp(at, 0))
+            .filter(|at| *at > now)
+    };
+    Some(if full("7d") {
+        LimitReply { window: LimitWindow::Week, resets_at: reset("7d-reset") }
+    } else if full("5h") {
+        LimitReply { window: LimitWindow::FiveHour, resets_at: reset("5h-reset") }
+    } else {
+        LimitReply { window: LimitWindow::Other, resets_at: reset("reset") }
+    })
+}
+
 fn reset_time(message: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let caps = RESETS.captures(message)?;
     let mut hour: u32 = caps.name("hour")?.as_str().parse().ok()?;
@@ -193,6 +227,35 @@ mod tests {
                 resets_at: None
             }
         );
+    }
+
+    #[test]
+    fn rate_limit_headers_say_which_window_is_full_and_when_it_resets() {
+        let now = at("2026-12-07T09:06:00Z");
+        let headers = |pairs: &[(&str, &str)]| {
+            let mut map = reqwest::header::HeaderMap::new();
+            for (k, v) in pairs {
+                map.insert(
+                    reqwest::header::HeaderName::from_bytes(format!("anthropic-ratelimit-unified-{k}").as_bytes()).unwrap(),
+                    v.parse().unwrap(),
+                );
+            }
+            map
+        };
+        let week = headers(&[
+            ("status", "rejected"),
+            ("5h-utilization", "0.11"),
+            ("5h-reset", "1796648400"),
+            ("7d-utilization", "1.0"),
+            ("7d-reset", "1796810400"),
+        ]);
+        assert_eq!(
+            from_headers(&week, now),
+            Some(LimitReply { window: LimitWindow::Week, resets_at: Some(at("2026-12-09T10:00:00Z")) })
+        );
+        let room = headers(&[("status", "allowed"), ("7d-utilization", "0.4")]);
+        assert_eq!(from_headers(&room, now), None);
+        assert_eq!(from_headers(&reqwest::header::HeaderMap::new(), now), None);
     }
 
     #[test]

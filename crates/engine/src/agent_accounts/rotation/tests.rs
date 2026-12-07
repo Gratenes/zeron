@@ -1468,3 +1468,98 @@ async fn a_retry_after_the_live_logins_limit_runs_on_another_accounts_own_login(
             .await
     );
 }
+
+/// Anthropic's messages endpoint: the account holding `full_token` is out of
+/// its week (reset `reset`); every other one has room.
+async fn messages_server(full_token: &'static str, reset: i64) -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 16 * 1024];
+            let n = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let reply = if request.contains(&format!("Bearer {full_token}")) {
+                format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nanthropic-ratelimit-unified-status: rejected\r\nanthropic-ratelimit-unified-5h-utilization: 0.11\r\nanthropic-ratelimit-unified-7d-utilization: 1.0\r\nanthropic-ratelimit-unified-7d-reset: {reset}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\nanthropic-ratelimit-unified-status: allowed\r\nanthropic-ratelimit-unified-7d-utilization: 0.4\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string()
+            };
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+        }
+    });
+    url
+}
+
+/// v66, 09:06: the next account (Emma) read 65% from a stale probe but was
+/// at 100% of her week, so the retry failed there too. The next account is
+/// checked first; a full one is recorded (its own reset) and the one after
+/// is tried.
+#[tokio::test]
+async fn a_retry_skips_a_next_account_whose_stale_numbers_hid_that_it_is_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reset = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp();
+    let url = messages_server("token-1", reset).await;
+    let accounts = AgentAccounts::with_endpoints(
+        AgentAccountsConfig::isolated(tmp.path()),
+        ProbeEndpoints {
+            allow_slot_refresh: false,
+            claude_messages: url,
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let env = AccountsRunEnvironment(accounts.clone());
+    let ids = claude_accounts(&accounts, 3);
+    let slots = accounts.read_slots(HarnessId::ClaudeCode);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    // Emma (acct-1) reads 26% / 65%: stale.
+    probed(&accounts, &slots[1], 0.26, 0.65);
+    assert_eq!(claude_token(&env, "a0717ed8").await.as_deref(), Some("token-0"));
+
+    let moved = accounts
+        .note_run_limited(
+            HarnessId::ClaudeCode,
+            "a0717ed8",
+            &format!("login:{}", ids[0]),
+            "Claude weekly limit reached — the turn was blocked. Try again after it resets.",
+        )
+        .await;
+    assert!(moved);
+    // Emma was asked, found full, and recorded so with her own reset.
+    assert_eq!(
+        accounts.limited_view(HarnessId::ClaudeCode, &ids[1]),
+        Some((reset * 1000, Some("Week".to_string())))
+    );
+    // The chat went on to the one after, before any retry.
+    assert_eq!(assigned(&accounts, "a0717ed8", HarnessId::ClaudeCode), Some(ids[2].clone()));
+    assert_eq!(claude_token(&env, "a0717ed8").await.as_deref(), Some("token-2"));
+}
+
+#[tokio::test]
+async fn no_retry_when_every_other_account_turns_out_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reset = (chrono::Utc::now() + chrono::Duration::days(2)).timestamp();
+    let url = messages_server("token-1", reset).await;
+    let accounts = AgentAccounts::with_endpoints(
+        AgentAccountsConfig::isolated(tmp.path()),
+        ProbeEndpoints {
+            allow_slot_refresh: false,
+            claude_messages: url,
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let ids = claude_accounts(&accounts, 2);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    let env = AccountsRunEnvironment(accounts.clone());
+    assert_eq!(claude_token(&env, "c").await.as_deref(), Some("token-0"));
+    assert!(
+        !accounts
+            .note_run_limited(HarnessId::ClaudeCode, "c", &format!("login:{}", ids[0]), "You've hit your weekly limit · resets Dec 9, 10am (UTC)")
+            .await,
+        "the only other account is full too: a retry would only fail again"
+    );
+    assert!(accounts.limited_view(HarnessId::ClaudeCode, &ids[1]).is_some());
+}

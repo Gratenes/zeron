@@ -688,6 +688,9 @@ struct ProbeEndpoints {
     claude_token: String,
     claude_loopback_token: String,
     claude_profile: String,
+    /// Where a cheap messages call reads an account's rate-limit headers
+    /// (see [`AgentAccounts::claude_full_now`]).
+    claude_messages: String,
     codex_usage: String,
     codex_reset_credits: String,
     codex_consume_reset: String,
@@ -717,6 +720,12 @@ impl Default for ProbeEndpoints {
                 "http://127.0.0.1:9/profile".into()
             } else {
                 CLAUDE_PROFILE_URL.into()
+            },
+            // Never a real call from a test.
+            claude_messages: if cfg!(test) {
+                "http://127.0.0.1:9/messages".into()
+            } else {
+                "https://api.anthropic.com/v1/messages".into()
             },
             codex_usage: CODEX_USAGE_URL.into(),
             codex_reset_credits: CODEX_RESET_CREDITS_URL.into(),
@@ -4132,24 +4141,85 @@ impl AgentAccounts {
     /// Assigns `chat_id` the account its next run gets (see
     /// [`Self::rotation_run`]), and whether that run is on an account other
     /// than the full `slot_id`, with room: what a retry needs.
+    ///
+    /// The account it would move to is asked first (a one-token call whose
+    /// rate-limit headers say whether it has room): its usage numbers can be
+    /// hours stale. One that turns out full is recorded so (its own reset),
+    /// and the next is tried, down the list, until one has room or none is
+    /// left.
     async fn reassigned_after_limit(&self, harness: HarnessId, chat_id: &str, slot_id: &str) -> bool {
         if !self.rotation_enabled(harness) {
             return false;
         }
-        let account = match self.rotation_run(harness, chat_id).await {
-            Some(run) => Some(run.account_id),
-            // The live login: the live account's slot.
-            None => self
-                .live_account_key(harness, None)
-                .await
-                .map(|key| slot_id_for(harness, &key)),
-        };
-        let moved = account
-            .as_deref()
-            .is_some_and(|id| id != slot_id && self.limited_view(harness, id).is_none());
-        tracing::info!(chat = %chat_id, from = %slot_id, to = ?account, moved,
-            "a limited chat's next account");
-        moved
+        let tries = self.read_slots(harness).len() + 1;
+        for _ in 0..tries {
+            let (account, access) = match self.rotation_run(harness, chat_id).await {
+                Some(run) => {
+                    let access = self
+                        .read_slot(harness, &run.account_id)
+                        .and_then(|slot| logins::oauth(&slot.credentials).and_then(|o| str_field(o, "accessToken")));
+                    (Some(run.account_id), access)
+                }
+                // The live login: the live account's slot, and the live token.
+                None => {
+                    let account = self
+                        .live_account_key(harness, None)
+                        .await
+                        .map(|key| slot_id_for(harness, &key));
+                    let access = read_json(&self.inner.config.claude_creds_file())
+                        .and_then(|creds| logins::oauth(&creds).and_then(|o| str_field(o, "accessToken")));
+                    (account, access)
+                }
+            };
+            let Some(account) = account.filter(|id| id != slot_id && self.limited_view(harness, id).is_none())
+            else {
+                tracing::info!(chat = %chat_id, from = %slot_id, "a limited chat has no other account with room");
+                return false;
+            };
+            if harness == HarnessId::ClaudeCode
+                && let Some(access) = access
+                && let Some(full) = self.claude_full_now(&access).await
+            {
+                tracing::warn!(chat = %chat_id, account = %account, window = ?full.window, resets_at = ?full.resets_at,
+                    "the next account is full too (its usage numbers were stale); trying the one after");
+                let resets_at = full.resets_at.or_else(|| {
+                    self.read_slot(harness, &account)
+                        .and_then(|slot| self.limit_fallback_reset(harness, &slot, full.window))
+                });
+                self.report_limit_window(harness, &account, resets_at, full.window.label());
+                continue;
+            }
+            tracing::info!(chat = %chat_id, from = %slot_id, to = %account, "a limited chat's next account");
+            return true;
+        }
+        false
+    }
+
+    /// Whether the Claude login holding `access` is out of usage right now,
+    /// from the rate-limit headers of a one-token messages call (the cheapest
+    /// request that carries them): `Some` with the window and reset when the
+    /// provider says it is full. `None` when it has room, or nothing could be
+    /// told (no answer): the move goes ahead as it would have.
+    pub(crate) async fn claude_full_now(&self, access: &str) -> Option<limit_reply::LimitReply> {
+        let body = serde_json::json!({
+            "model": "claude-haiku-5-5",
+            "max_tokens": 1,
+            "system": "You are Claude Code, Anthropic's official CLI for Claude.",
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let reply = self
+            .inner
+            .http
+            .post(&self.inner.endpoints.claude_messages)
+            .bearer_auth(access)
+            .header("anthropic-beta", "oauth-2025-04-20,claude-code-20250219")
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .ok()?;
+        limit_reply::from_headers(reply.headers(), chrono::Utc::now())
     }
 
     /// A run (not a probe) found `slot`'s login refused: record it where the
