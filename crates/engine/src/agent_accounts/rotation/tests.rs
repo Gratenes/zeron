@@ -164,6 +164,7 @@ fn claude_slot(uuid: &str, email: &str, access: &str, expires_at: i64) -> Slot {
         saved_at: now_ms(),
         created_at: None,
         store_key: None,
+        source_fingerprint: None,
     }
 }
 
@@ -239,6 +240,7 @@ fn codex_slot(auth: serde_json::Value) -> Slot {
         saved_at: now_ms(),
         created_at: None,
         store_key: None,
+        source_fingerprint: None,
     }
 }
 
@@ -611,6 +613,7 @@ fn slot_from(harness: HarnessId, detected: super::super::Detected) -> Slot {
         saved_at: now_ms(),
         created_at: None,
         store_key: None,
+        source_fingerprint: None,
     }
 }
 

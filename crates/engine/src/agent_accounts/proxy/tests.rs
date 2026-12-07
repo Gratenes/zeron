@@ -79,6 +79,7 @@ fn codex_slot(auth: serde_json::Value) -> Slot {
         saved_at: now_ms(),
         created_at: None,
         store_key: None,
+        source_fingerprint: None,
     }
 }
 
@@ -503,6 +504,7 @@ fn pi_slot(store_key: &str, user: &str) -> Slot {
         saved_at: now_ms(),
         created_at: None,
         store_key: Some(store_key.into()),
+        source_fingerprint: None,
     }
 }
 

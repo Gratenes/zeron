@@ -165,7 +165,7 @@ impl SessionsEngine {
                     agent_alive: pid.and_then(zeron_harness::process::process_alive),
                     open_tools: run.open_tools.load(std::sync::atomic::Ordering::Acquire),
                     background: run.turn.background_live(),
-                    pending_steers: lock(&run.routed_steers).len(),
+                    pending_steers: lock(&run.routed_steers).entries.len(),
                     stage: (*lock(&run.stage)).to_owned(),
                     status: statuses.get(chat_id).map(|s| format!("{:?}", s.status)),
                 }
@@ -305,7 +305,7 @@ impl SessionsEngine {
                         agent_pid_gone: pid
                             .map(|pid| zeron_harness::process::process_alive(pid) == Some(false)),
                         is_claude: run.runtime_config.harness_id == HarnessId::ClaudeCode,
-                        unconfirmed_steers: !lock(&run.routed_steers).is_empty(),
+                        unconfirmed_steers: !lock(&run.routed_steers).entries.is_empty(),
                     },
                     silent_after,
                     cloud,
@@ -397,7 +397,11 @@ impl SessionsEngine {
         let orphans: Vec<RoutedSteer> = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| h.run_id == run_id)
-            .map(|h| std::mem::take(&mut *lock(&h.routed_steers)).into())
+            .map(|h| {
+                let mut ledger = lock(&h.routed_steers);
+                ledger.closed = true;
+                std::mem::take(&mut ledger.entries).into()
+            })
             .unwrap_or_default();
         if self.is_live(chat_id, run_id) {
             let _ = self.terminate(chat_id).await;
@@ -424,7 +428,7 @@ impl SessionsEngine {
         }
         if in_mailbox
             && !lock(&run.routed_steers)
-                .iter()
+                .entries.iter()
                 .any(|s| s.message_id == message_id)
         {
             return None; // the turn took it
@@ -552,6 +556,7 @@ impl SessionsEngine {
                 fork_history: false,
                 after_stop: false,
                 request: Some(Box::new(request)),
+                turn_gen: 0,
             });
         }
         spawn_orphan_redispatch(&self.inner, chat_id, harness_id, orphans);

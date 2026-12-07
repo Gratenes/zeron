@@ -2252,6 +2252,7 @@ async fn run_session(session: Session) {
                     );
                 }
 
+                Some(Incoming::ResponseBarrier { .. }) => {}
                 Some(Incoming::Eof) | None => break 'main,
             },
 
