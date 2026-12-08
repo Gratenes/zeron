@@ -16,6 +16,13 @@ class PhoneTestSendReceiver : BroadcastReceiver() {
                     "attachment" -> return@runCatching sms.attachment(intent.getStringExtra("message_id") ?: "", intent.getStringExtra("part_id") ?: "").toString().take(600)
                     "call" -> {
                         val reply = PhoneTools(context, PhoneSettings(context)).call(intent.getStringExtra("name") ?: "ping", intent.getStringExtra("args") ?: "{}", "{}")
+                        val keys = intent.getStringExtra("keys")
+                        if (keys != null && reply.ok) {
+                            val j = org.json.JSONObject(reply.json)
+                            val pick = org.json.JSONObject()
+                            keys.split(",").forEach { k -> if (j.has(k)) pick.put(k, j.get(k)) }
+                            return@runCatching "${reply.ok} $pick"
+                        }
                         return@runCatching "${reply.ok} ${reply.json}"
                     }
                     "setting" -> {
