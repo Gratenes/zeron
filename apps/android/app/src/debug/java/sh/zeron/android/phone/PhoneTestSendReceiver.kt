@@ -29,7 +29,7 @@ class PhoneTestSendReceiver : BroadcastReceiver() {
                         val st = PhoneSettings(context)
                         val name = intent.getStringExtra("name") ?: ""
                         val on = intent.getBooleanExtra("value", true)
-                        if (name == "enabled") st.enabled = on else if (name == "confirm-installs") st.confirmInstalls = on else PhoneSettings.Group.entries.firstOrNull { it.key == name }?.let { st.setGroup(it, on) }
+                        if (name == "enabled") st.enabled = on else if (name == "confirm-sms") st.confirmSmsSend = on else if (name == "confirm-ui-send") st.confirmMessagingSends = on else if (name == "confirm-installs") st.confirmInstalls = on else PhoneSettings.Group.entries.firstOrNull { it.key == name }?.let { st.setGroup(it, on) }
                         return@runCatching "set $name=$on"
                     }
                     "sys" -> {
