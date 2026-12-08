@@ -32,6 +32,12 @@ class QueueDuplicateTest {
         assertEquals(false, QueuePolicy.sameRequest("", "Hey", "", "Hey"))
     }
 
+    @Test fun aGroupIsTheSameGroupInAnyOrderButNotAnotherGroupOrAPerson() {
+        assertEquals(true, QueuePolicy.sameRequest("+14045550101,+14045550102,+14045550103", "hi all", "(404) 555-0103, +14045550101,+14045550102", "Hi all"))
+        assertEquals(false, QueuePolicy.sameRequest("+14045550101,+14045550102", "hi all", "+14045550101,+14045550103", "hi all"))
+        assertEquals(false, QueuePolicy.sameRequest("+14045550101,+14045550102", "hi all", "+14045550101", "hi all"))
+    }
+
     @Test fun failedAndExpiredTextsTellTheAgentNotToResend() {
         for (s in listOf("failed", "expired")) assertEquals(true, QueuePolicy.advice(s)!!.startsWith("Do NOT resend"))
         assertEquals(true, QueuePolicy.advice("queued")!!.contains("cancel"))

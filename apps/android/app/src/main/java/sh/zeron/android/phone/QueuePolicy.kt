@@ -14,11 +14,12 @@ object QueuePolicy {
     /** What a retry that threw means: busy → back to waiting; anything else → the text has failed. */
     fun afterAttempt(busy: Boolean): String = if (busy) "queued" else "failed"
 
-    private fun digits(s: String) = s.filter { it.isDigit() }.takeLast(10)
+    /** The people a request is to: one number, or a group's numbers separated by commas, as sets of their last ten digits. */
+    private fun people(s: String): Set<String> = s.split(',').map { p -> p.filter { it.isDigit() }.takeLast(10) }.filter { it.isNotEmpty() }.toSet()
 
-    /** The same person and the same text (case and surrounding space aside): a second request is the first one again. */
+    /** The same people and the same text (case and surrounding space aside): a second request is the first one again. */
     fun sameRequest(numberA: String, textA: String, numberB: String, textB: String): Boolean =
-        digits(numberA).isNotEmpty() && digits(numberA) == digits(numberB) && textA.trim().equals(textB.trim(), ignoreCase = true)
+        people(numberA).isNotEmpty() && people(numberA) == people(numberB) && textA.trim().equals(textB.trim(), ignoreCase = true)
 
     /** What an agent is told to do after each outcome (null when there is nothing to add). */
     fun advice(state: String): String? = when (state) {

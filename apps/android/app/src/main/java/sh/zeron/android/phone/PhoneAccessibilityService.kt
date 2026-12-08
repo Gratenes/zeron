@@ -12,6 +12,7 @@ import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -80,9 +81,36 @@ class PhoneAccessibilityService : AccessibilityService() {
             out.put(describe(node, id, parent))
             for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it to id) }
         }
-        return JSONObject().put("package", pkg).put("nodes", out).put("truncated", truncated)
+        val result = JSONObject().put("package", pkg).put("nodes", out).put("truncated", truncated)
             .put("note", "bounds are screen pixels: left, top, right, bottom")
+        // The on-screen keyboard is its own window: a tap on it types, or starts voice typing. Its bounds, if it is up.
+        val ime = imeBounds()
+        result.put("keyboard", ime?.let { JSONObject().put("bounds", JSONArray(it.toList())) } ?: JSONObject.NULL)
+        // What is typed in the focused field (the draft, before Send), best effort: Compose fields expose it too.
+        result.put("focusedField", focusedField(root) ?: JSONObject.NULL)
+        return result
     }
+
+    /** The focused (or else the first) editable node's text, so an agent can check a draft before it presses Send. */
+    private fun focusedField(root: AccessibilityNodeInfo): JSONObject? {
+        var field = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()?.takeIf { it.isEditable }
+        if (field == null) field = nodes.values.firstOrNull { it.isEditable && it.isFocused } ?: nodes.values.firstOrNull { it.isEditable }
+        field ?: return null
+        val showingHint = field.isShowingHintText
+        val o = JSONObject().put("editable", true).put("showingHint", showingHint)
+        o.put("text", if (field.isPassword) "[password field]" else if (showingHint) "" else (field.text?.toString().orEmpty()).take(2000))
+        if (Build.VERSION.SDK_INT >= 26) field.hintText?.toString()?.takeIf { it.isNotEmpty() }?.let { o.put("hint", it.take(200)) }
+        nodes.entries.firstOrNull { it.value == field }?.let { o.put("node", it.key) }
+        o.put("focused", field.isFocused)
+        return o
+    }
+
+    /** The on-screen keyboard's window bounds (left, top, right, bottom), or null when there is none. */
+    fun imeBounds(): IntArray? = runCatching {
+        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let { w ->
+            Rect().also(w::getBoundsInScreen).takeIf { !it.isEmpty }?.let { intArrayOf(it.left, it.top, it.right, it.bottom) }
+        }
+    }.getOrNull()
 
     private fun describe(node: AccessibilityNodeInfo, id: String, parent: String?): JSONObject {
         val bounds = Rect().also(node::getBoundsInScreen)
@@ -129,6 +157,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         val id = args.optString("node").takeIf { it.isNotEmpty() }
         if (id != null) {
             val target = node(id)
+            guardKeyboardNode(target, args)
+            guardSend(target)
             var click: AccessibilityNodeInfo? = target
             while (click != null && !click.isClickable) click = click.parent
             if (click != null && click.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -137,8 +167,10 @@ class PhoneAccessibilityService : AccessibilityService() {
             val b = Rect().also(target::getBoundsInScreen)
             return tapAt(b.exactCenterX(), b.exactCenterY(), 60)
         }
-        val (x, y) = point(args)
-        return tapAt(x, y, 60)
+        val (x, y, note) = point(args)
+        guardKeyboardPoint(x, y, args)
+        guardSendAt(x, y)
+        return tapAt(x, y, 60).also { r -> note?.let { r.put("warning", it) } }
     }
 
     fun longPress(args: JSONObject): JSONObject {
@@ -148,17 +180,94 @@ class PhoneAccessibilityService : AccessibilityService() {
         val id = args.optString("node").takeIf { it.isNotEmpty() }
         if (id != null) {
             val target = node(id)
+            guardKeyboardNode(target, args)
             if (target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return JSONObject().put("ok", true).put("how", "long click")
             val b = Rect().also(target::getBoundsInScreen)
             return tapAt(b.exactCenterX(), b.exactCenterY(), ms)
         }
-        val (x, y) = point(args)
-        return tapAt(x, y, ms)
+        val (x, y, note) = point(args)
+        guardKeyboardPoint(x, y, args)
+        return tapAt(x, y, ms).also { r -> note?.let { r.put("warning", it) } }
     }
 
-    private fun point(args: JSONObject): Pair<Float, Float> {
+    /**
+     * A tap's screen point, and a warning if it may not be what the agent meant. `space` is "screen" (default: pixels,
+     * the same as a node's bounds in phone_screen_read) or "screenshot" (a point read off the last phone_screenshot,
+     * which is downscaled: it is scaled up here).
+     */
+    private fun point(args: JSONObject): Triple<Float, Float, String?> {
         if (!args.has("x") || !args.has("y")) throw PhoneToolException("name a node, or give x and y")
-        return args.getDouble("x").toFloat() to args.getDouble("y").toFloat()
+        val x = args.getDouble("x").toFloat()
+        val y = args.getDouble("y").toFloat()
+        return pointIn(args.optString("space", "screen"), x, y)
+    }
+
+    private fun pointIn(space: String, x: Float, y: Float): Triple<Float, Float, String?> {
+        val shot = lastShot
+        return when (space) {
+            "screenshot" -> {
+                val s = shot?.takeIf { System.currentTimeMillis() - it.at <= ScreenSpace.FRESH_MS }
+                    ?: throw PhoneToolException("space \"screenshot\" needs a phone_screenshot from the last 10 minutes to scale from: take one first")
+                val (sx, sy) = ScreenSpace.toScreen(x, y, s)
+                Triple(sx, sy, null)
+            }
+            "screen", "" -> {
+                val warn = if (ScreenSpace.looksLikeScreenshotSpace(x, y, shot, System.currentTimeMillis()))
+                    "These are screen pixels. Your last screenshot was scaled down ${"%.2f".format(shot!!.scale)}x (it is ${shot.width}x${shot.height}, the screen ${shot.screenWidth}x${shot.screenHeight}): if you read this point off the screenshot, pass space:\"screenshot\" so it is scaled up."
+                else null
+                Triple(x, y, warn)
+            }
+            else -> throw PhoneToolException("space is \"screen\" (pixels, like node bounds) or \"screenshot\" (a point read off the last phone_screenshot)")
+        }
+    }
+
+    // ── guards: the keyboard, and "Send" in messaging apps ──────────────────────
+
+    /** A tap by coordinates onto the keyboard types a key or starts voice typing: refused unless asked for. */
+    private fun guardKeyboardPoint(x: Float, y: Float, args: JSONObject) {
+        if (args.optBoolean("allow_keyboard", false)) return
+        val ime = imeBounds()
+        if (ScreenSpace.inside(x, y, ime)) {
+            throw PhoneToolException("NOT TAPPED: (${x.toInt()}, ${y.toInt()}) is on the on-screen keyboard (bounds ${ime!!.joinToString(",")}): a tap there types a key or starts voice typing. Tap a node by id, use phone_type to put text in a field, or pass allow_keyboard:true if you mean to press a key. (If you read these coordinates off a screenshot, pass space:\"screenshot\".)")
+        }
+    }
+
+    private fun guardKeyboardNode(node: AccessibilityNodeInfo, args: JSONObject) {
+        if (args.optBoolean("allow_keyboard", false)) return
+        val inIme = runCatching { node.window?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.getOrDefault(false)
+        if (inIme) throw PhoneToolException("NOT TAPPED: that node is part of the on-screen keyboard: a tap there types a key or starts voice typing. Use phone_type to put text in a field, or pass allow_keyboard:true if you mean to press a key.")
+    }
+
+    /** With "Ask me before agents press Send in a messaging app" on: show the draft and ask, before a send button is pressed. */
+    private fun guardSend(node: AccessibilityNodeInfo) {
+        if (!PhoneSettings(this).confirmMessagingSends) return
+        val pkg = node.packageName?.toString()
+        if (!MessagingGuard.isMessagingApp(pkg)) return
+        var n: AccessibilityNodeInfo? = node
+        var label: String? = null
+        while (n != null && label == null) { label = (n.contentDescription ?: n.text)?.toString(); n = n.parent }
+        if (!MessagingGuard.isSendLabel(label) && !MessagingGuard.isSendLabel((node.contentDescription ?: node.text)?.toString())) return
+        val draft = rootInActiveWindow?.let { focusedField(it)?.optString("text") }.orEmpty()
+        if (!PhoneConfirm.ask(this, "An agent wants to press Send in ${pkg?.substringAfterLast('.')}", draft.ifBlank { "(the draft isn't readable)" })) {
+            throw PhoneToolException("NOT SENT: the person declined to let Send be pressed (or didn't answer in ${PhoneConfirm.WAIT_SECONDS} s)")
+        }
+    }
+
+    private fun guardSendAt(x: Float, y: Float) {
+        if (!PhoneSettings(this).confirmMessagingSends) return
+        val root = rootInActiveWindow ?: return
+        if (!MessagingGuard.isMessagingApp(root.packageName?.toString())) return
+        // The deepest node under the point with a send label.
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var hit: AccessibilityNodeInfo? = null
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            val b = Rect().also(n::getBoundsInScreen)
+            if (b.contains(x.toInt(), y.toInt()) && MessagingGuard.isSendLabel((n.contentDescription ?: n.text)?.toString())) hit = n
+            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
+        }
+        hit?.let { guardSend(it) }
     }
 
     private fun tapAt(x: Float, y: Float, ms: Long): JSONObject {
@@ -212,8 +321,12 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         } else {
             if (!args.has("from_x") || !args.has("to_x")) throw PhoneToolException("give a direction, or from_x, from_y, to_x and to_y")
-            path.moveTo(args.getDouble("from_x").toFloat(), args.getDouble("from_y").toFloat())
-            path.lineTo(args.getDouble("to_x").toFloat(), args.getDouble("to_y").toFloat())
+            val space = args.optString("space", "screen")
+            val (fx, fy, _) = pointIn(space, args.getDouble("from_x").toFloat(), args.getDouble("from_y").toFloat())
+            val (tx, ty, _) = pointIn(space, args.getDouble("to_x").toFloat(), args.getDouble("to_y").toFloat())
+            guardKeyboardPoint(fx, fy, args)
+            path.moveTo(fx, fy)
+            path.lineTo(tx, ty)
         }
         if (!gesture(path, ms)) throw PhoneToolException("the swipe was not performed")
         return JSONObject().put("ok", true)
@@ -280,10 +393,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         val scale = minOf(1f, maxEdge.toFloat() / maxOf(full.width, full.height))
         val shot = if (scale < 1f) Bitmap.createScaledBitmap(full, (full.width * scale).toInt(), (full.height * scale).toInt(), true) else full
         val bytes = ByteArrayOutputStream().also { shot.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+        lastShot = ScreenSpace.Shot(shot.width, shot.height, full.width, full.height, System.currentTimeMillis())
+        val factor = full.width.toFloat() / shot.width
         return JSONObject().put("jpegBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
             .put("width", shot.width).put("height", shot.height)
             .put("screenWidth", full.width).put("screenHeight", full.height)
+            .put("scale", factor.toDouble())
             .put("package", pkg ?: JSONObject.NULL)
+            .put("note", "This picture is ${shot.width}x${shot.height}; the screen is ${full.width}x${full.height} (${"%.3f".format(factor)}x). To tap a point you read off it, pass x, y with space:\"screenshot\" (scaled for you); coordinates without it are screen pixels, like node bounds in phone_screen_read.")
     }
 
     private fun gesture(path: Path, durationMs: Long): Boolean {
@@ -315,7 +432,9 @@ class PhoneAccessibilityService : AccessibilityService() {
     fun sendInMessages(number: String, text: String, requireRcs: Boolean): String {
         val messages = "com.google.android.apps.messaging"
         PhoneUnlock.ours(25_000)
-        val intent = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:" + android.net.Uri.encode(number)))
+        // One number, or several (a group) separated by commas.
+        val target = number.split(',').joinToString(",") { android.net.Uri.encode(it.trim()) }
+        val intent = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:$target"))
             .setPackage(messages).putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         try {
             startActivity(intent)
@@ -660,6 +779,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: PhoneAccessibilityService? = null
             private set
+
+        /** The last screenshot's size and the screen's, for scaling a point read off it. */
+        @Volatile
+        var lastShot: ScreenSpace.Shot? = null
 
         /** Apps that are never read or driven: this one, and the system's own prompts that grant power. */
         val BLOCKED_PACKAGES = setOf("sh.zeron.android", "com.android.packageinstaller", "com.google.android.packageinstaller")

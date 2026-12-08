@@ -47,6 +47,11 @@ class PhoneSettings(context: Context) {
         get() = prefs.getInt("keepalive-secs", 60)
         set(value) = prefs.edit().putInt("keepalive-secs", value.coerceIn(30, 300)).apply()
 
+    /** Ask the person (showing the draft) before an agent presses Send by the screen in a messaging app. Off by default. */
+    var confirmMessagingSends: Boolean
+        get() = prefs.getBoolean("confirm-messaging-sends", false)
+        set(value) = prefs.edit().putBoolean("confirm-messaging-sends", value).apply()
+
     /** Ask before each app an agent wants to install (Install / Deny / Always for this chat). */
     var confirmInstalls: Boolean
         get() = prefs.getBoolean("confirm-installs", true)

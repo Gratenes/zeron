@@ -222,6 +222,13 @@ fun PhoneAccessScreen(model: AppModel, onBack: () -> Unit) {
                 }
             }
 
+            group {
+                var confirmUiSend by remember(refresh) { mutableStateOf(settings.confirmMessagingSends) }
+                SettingRow(0, 1, R.drawable.zi_chats, "Ask me before an agent presses Send in a messaging app", if (confirmUiSend) "When an agent taps Send by the screen in Messages, WhatsApp, Telegram, Signal and similar, a notification shows the draft with Send and Don't send" else "Off. Texts sent by Zeron's own tool already ask (above); this covers an agent driving another app's screen.", trailing = {
+                    Switch(confirmUiSend, { confirmUiSend = it; settings.confirmMessagingSends = it })
+                }) {}
+            }
+
             section("Voicemail")
             group {
                 var vmWake by remember(refresh) { mutableStateOf(settings.voicemailWake) }

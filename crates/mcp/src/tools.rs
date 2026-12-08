@@ -2554,6 +2554,34 @@ mod tests {
     }
 
     #[test]
+    fn taps_say_what_space_their_coordinates_are_in_and_refuse_the_keyboard() {
+        let find = |name: &str| catalog().into_iter().find(|d| d.name == name).expect("listed");
+        for name in ["phone_tap", "phone_long_press"] {
+            let def = find(name);
+            let props = &def.input_schema["properties"];
+            assert_eq!(props["space"]["enum"], json!(["screen", "screenshot"]), "{name}");
+            assert!(props["allow_keyboard"].is_object(), "{name} can opt into keyboard taps");
+        }
+        assert!(find("phone_swipe").input_schema["properties"]["space"].is_object());
+        // The screenshot says how it was scaled, the tap says what to do about it, the read shows the keyboard and the draft.
+        let shot = find("phone_screenshot").description;
+        for said in ["scale", "screenWidth", "space:\"screenshot\""] {
+            assert!(shot.contains(said), "the screenshot description says {said:?}");
+        }
+        let read = find("phone_screen_read").description;
+        for said in ["keyboard", "focusedField"] {
+            assert!(read.contains(said), "the screen read says {said:?}");
+        }
+        assert!(find("phone_tap").description.contains("allow_keyboard"));
+    }
+
+    #[test]
+    fn a_group_thread_can_be_texted_by_its_thread_id() {
+        let send = catalog().into_iter().find(|d| d.name == "phone_sms_send").expect("listed");
+        assert!(send.description.contains("GROUP conversation"));
+    }
+
+    #[test]
     fn a_message_is_sent_to_a_number_or_a_thread_by_sms_or_in_the_chat() {
         let send = catalog().into_iter().find(|d| d.name == "phone_sms_send").expect("listed");
         let props = &send.input_schema["properties"];

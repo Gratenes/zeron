@@ -320,8 +320,13 @@ class PhoneSms(private val context: Context) {
         need(Manifest.permission.SEND_SMS, "Sending text messages isn't allowed on this phone yet")
         if (text.isBlank() && attachments.isEmpty()) throw PhoneToolException("the message is empty")
         if (text.length > 1600) throw PhoneToolException("the message is over 1600 characters")
+        // A group conversation (thread_id with several people) goes through Google Messages, by the conversation itself.
+        if (to.isNullOrBlank() && !threadId.isNullOrBlank()) {
+            val people = participantsOf(threadId)
+            if (people.size > 1) return sendToGroup(threadId, people, text, via, confirm, attachments)
+        }
         val number = to?.trim()?.takeIf { it.isNotEmpty() } ?: threadId?.let { singleAddress(it) }
-            ?: throw PhoneToolException("name who to send to: to (a phone number) or thread_id (a one-to-one conversation)")
+            ?: throw PhoneToolException("name who to send to: to (a phone number) or thread_id (a conversation)")
         if (number.filter { it.isDigit() }.length < 3) throw PhoneToolException("that doesn't look like a phone number")
         if (attachments.isNotEmpty()) return sendWithAttachments(number, text, attachments, via, confirm)
         val threads = runCatching { threadsForAddress(number) }.getOrDefault(emptySet())
@@ -380,6 +385,61 @@ class PhoneSms(private val context: Context) {
         val seen = awaitSent(number, text, started, 24)
         service.pressHome()
         return sentReport(number, text, started, seen, "Google Messages", "messages").put("announcedTransport", transport)
+    }
+
+    /** The other people in a conversation (empty if it has no messages): one for a chat, several for a group. */
+    private fun participantsOf(threadId: String): List<String> {
+        val m = (scanSms("thread_id = ?", arrayOf(threadId), 1) + scanMms("thread_id = ?", arrayOf(threadId), 1)).maxByOrNull { it.ts } ?: return emptyList()
+        return resolveWho(m)
+    }
+
+    /** An outgoing message with this text in the thread since [started] (a group is found by its thread, not a number). */
+    private fun findSentInThread(threadId: String, text: String, started: Long): Message? =
+        (scanMms("thread_id = ?", arrayOf(threadId), 8) + scanSms("thread_id = ?", arrayOf(threadId), 8))
+            .firstOrNull { !it.incoming && it.ts >= started - 3000 && bodyOf(it).trim() == text.trim() }
+
+    /**
+     * Sends to a group conversation through Google Messages: the live reply notification can't name a group, so the
+     * screen is driven (Messages opens the conversation of exactly these people), through the same queue (when the
+     * person is on the phone), duplicate check, question, cancel and 30 s provider check as any send. Verified in the
+     * provider by the conversation's own thread. Group chats can't go as a bare SMS, and carry no attachments yet.
+     */
+    private fun sendToGroup(threadId: String, people: List<String>, text: String, via: String, confirm: ((String) -> Boolean)?, attachments: List<String>): JSONObject {
+        if (via == "sms") throw PhoneToolException("a group conversation can't be sent as a plain SMS from here: use via auto or rcs (it goes through Google Messages)")
+        if (attachments.isNotEmpty()) throw PhoneToolException("attachments to a group aren't supported yet: send them to each person, or from the phone")
+        val names = people.joinToString(", ") { contactName(it) ?: it }
+        val target = people.joinToString(",")
+        val wantRcs = via == "rcs"
+        if (confirm != null && !confirm("to the group $names, by Google Messages (it opens their group conversation)")) {
+            throw PhoneToolException("the person declined to send it (or didn't answer in ${PhoneConfirm.WAIT_SECONDS} s)")
+        }
+        return try {
+            sendToGroupNow(threadId, target, names, text, wantRcs, force = false)
+        } catch (e: PhoneBusyException) {
+            PhoneSendQueue.enqueue(context, target, names, text, e.message.orEmpty(), wantRcs, duplicateOf = { since -> findSentInThread(threadId, text, since) != null }) { force ->
+                sendToGroupNow(threadId, target, names, text, wantRcs, force)
+            }
+        }
+    }
+
+    private fun sendToGroupNow(threadId: String, target: String, names: String, text: String, requireRcs: Boolean, force: Boolean): JSONObject {
+        val service = PhoneAccessibilityService.instance
+            ?: throw PhoneToolException("Sending to a group means driving Google Messages, and Zeron's accessibility service is off.")
+        PhoneUnlock.ensureUnlocked(context)
+        if (!force && PhoneUnlock.personActiveWithin(PhoneSendQueue.IDLE_MS)) throw PhoneBusyException("The person is using the phone right now.")
+        if (!force && service.foregroundPackage() == "com.google.android.apps.messaging") throw PhoneBusyException("The person has Google Messages open.")
+        val started = System.currentTimeMillis()
+        val transport = service.sendInMessages(target, text, requireRcs)
+        var seen: Message? = null
+        for (i in 0 until 24) {
+            seen = findSentInThread(threadId, text, started)
+            if (seen != null) break
+            Thread.sleep(500)
+        }
+        service.pressHome()
+        return sentReport(target, text, started, seen, "Google Messages", "messages", whoLabel = names, refind = { findSentInThread(threadId, text, started) })
+            .put("announcedTransport", transport).put("group", true).put("threadId", threadId)
+            .also { if (seen == null) it.put("note", "Tapped Send in Google Messages, but the text isn't in this group's thread (id $threadId) yet: it may have gone to a different conversation. Check with phone_sms_read before assuming it went.") }
     }
 
     private fun singleAddress(threadId: String): String? {
@@ -551,9 +611,9 @@ class PhoneSms(private val context: Context) {
      * whether anything proves delivery (nothing does for chats). A failed message throws. A second look 30 s after
      * the send tells the person, by notification, if it is still queued, failed or missing.
      */
-    private fun sentReport(number: String, text: String, started: Long, seen: Message?, via: String, transport: String): JSONObject {
+    private fun sentReport(number: String, text: String, started: Long, seen: Message?, via: String, transport: String, whoLabel: String? = null, refind: (() -> Message?)? = null): JSONObject {
         val provider = seen?.let { SendReport.providerState(it.box) }
-        val who = contactName(number) ?: number
+        val who = whoLabel ?: contactName(number) ?: number
         val app = context.applicationContext
         if (provider == "failed") {
             PhoneNotice.alert(app, "Text to $who failed", "Google Messages shows it as failed to send: \"${text.take(60)}\"")
@@ -562,7 +622,7 @@ class PhoneSms(private val context: Context) {
         Thread {
             runCatching {
                 Thread.sleep(maxOf(0L, started + 30_000L - System.currentTimeMillis()))
-                val later = findSent(number, text, started)
+                val later = (refind ?: { findSent(number, text, started) })()
                 val state = later?.let { SendReport.providerState(it.box) }
                 if (later == null || state == "failed" || state == "queued") {
                     PhoneNotice.alert(app, "Text to $who may not have gone", if (later == null) "It isn't in Messages 30 s after sending: \"${text.take(60)}\"" else "Messages shows it as $state: \"${text.take(60)}\"")

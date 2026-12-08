@@ -64,8 +64,10 @@ const TARGET: &str = "Name a node from the last phone_screen_read by its id, or 
 
 pub(super) fn catalog() -> Vec<ToolDef> {
     let node = json!({ "type": "string", "description": "A node id from the last phone_screen_read (n0, n1, …). Read the screen again if the screen changed." });
-    let x = json!({ "type": "number", "description": "Screen pixels from the left." });
-    let y = json!({ "type": "number", "description": "Screen pixels from the top." });
+    let x = json!({ "type": "number", "description": "From the left, in screen pixels (or in the last screenshot's pixels when space is \"screenshot\")." });
+    let y = json!({ "type": "number", "description": "From the top, in screen pixels (or in the last screenshot's pixels when space is \"screenshot\")." });
+    let space = json!({ "type": "string", "enum": ["screen", "screenshot"], "description": "What x and y are in. \"screen\" (default): screen pixels, the same as node bounds from phone_screen_read. \"screenshot\": a point read off the last phone_screenshot, which is downscaled (a 1080x2412 screen comes back about 573x1280): it is scaled up for you. Pass this whenever the coordinates came from a screenshot." });
+    let allow_keyboard = json!({ "type": "boolean", "description": "A tap on the on-screen keyboard (a key, the microphone) is refused unless this is true: voice typing can put the room's speech into a message. Use phone_type to put text in a field." });
     vec![
         ToolDef {
             name: "phone_ping",
@@ -74,23 +76,23 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "phone_screen_read",
-            description: "Read what the phone's screen shows now, as the accessibility tree of the foreground window: the app's package, then each visible node with an id, parent, class, text, content description, resource id, bounds (left, top, right, bottom in pixels) and flags (clickable, editable, scrollable, checked, focused, disabled). Password fields read as redacted. Some apps (banking, the installer, Zeron itself) are never shown. Pair it with phone_screenshot when the tree is thin (games, canvases, web views).",
+            description: "Read what the phone's screen shows now, as the accessibility tree of the foreground window: the app's package, then each visible node with an id, parent, class, text, content description, resource id, bounds (left, top, right, bottom in pixels) and flags (clickable, editable, scrollable, checked, focused, disabled). Password fields read as redacted. Some apps (banking, the installer, Zeron itself) are never shown. `keyboard` is the on-screen keyboard\'s bounds when it is up (a tap there types or starts voice typing, and is refused), and `focusedField` is the text typed in the focused field right now (`text`, whether it is only a `hint`): read it to check a draft before you press Send. Pair it with phone_screenshot when the tree is thin (games, canvases, web views).",
             input_schema: schema(json!({ "max_nodes": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Cap on nodes returned. Default 400." } }), &[]),
         },
         ToolDef {
             name: "phone_screenshot",
-            description: "A screenshot of the phone's screen, saved as a JPEG on the machine you run on: the reply has `path` (read the image from there), width and height in pixels, and the foreground package. Windows an app marks secure (many banking and password screens) can't be captured and the call says so.",
+            description: "A screenshot of the phone's screen, saved as a JPEG on the machine you run on: the reply has `path` (read the image from there), width and height in pixels, `screenWidth`/`screenHeight` (the real screen) and `scale` (screen pixels per screenshot pixel: the picture is downscaled), and the foreground package. To tap a point you read off the picture, give phone_tap x, y and space:\"screenshot\" (it scales for you); without that, coordinates are screen pixels and would land in the wrong place. Windows an app marks secure (many banking and password screens) can't be captured and the call says so.",
             input_schema: schema(json!({ "max_edge": { "type": "integer", "minimum": 200, "maximum": 2400, "description": "Longest side in pixels. Default 1280." } }), &[]),
         },
         ToolDef {
             name: "phone_tap",
-            description: concat!("Tap the screen. ", "Name a node from the last phone_screen_read by its id, or give screen pixel coordinates x and y. A node is clicked through its own (or its nearest clickable ancestor's) click action, else tapped at its centre. Tap near where something was: read the screen after to check."),
-            input_schema: schema(json!({ "node": node, "x": x, "y": y }), &[]),
+            description: concat!("Tap the screen. ", "Name a node from the last phone_screen_read by its id, or give coordinates x and y (screen pixels, or with space:\"screenshot\" a point read off the last phone_screenshot, scaled up for you). A tap on the on-screen keyboard is refused unless allow_keyboard is true. In a messaging app the person may have asked to be asked before Send is pressed. A node is clicked through its own (or its nearest clickable ancestor's) click action, else tapped at its centre. Tap near where something was: read the screen after to check."),
+            input_schema: schema(json!({ "node": node, "x": x, "y": y, "space": space, "allow_keyboard": allow_keyboard }), &[]),
         },
         ToolDef {
             name: "phone_long_press",
             description: "Press and hold, for context menus and drag handles. Name a node from the last phone_screen_read by its id, or give screen pixel coordinates x and y.",
-            input_schema: schema(json!({ "node": node, "x": x, "y": y, "duration_ms": { "type": "integer", "minimum": 300, "maximum": 3000, "description": "Default 800." } }), &[]),
+            input_schema: schema(json!({ "node": node, "x": x, "y": y, "duration_ms": { "type": "integer", "minimum": 300, "maximum": 3000, "description": "Default 800." }, "space": space, "allow_keyboard": allow_keyboard }), &[]),
         },
         ToolDef {
             name: "phone_type",
@@ -110,6 +112,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "distance": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
                 "from_x": { "type": "number" }, "from_y": { "type": "number" },
                 "to_x": { "type": "number" }, "to_y": { "type": "number" },
+                "space": space,
                 "duration_ms": { "type": "integer", "minimum": 50, "maximum": 3000, "description": "Default 300." }
             }), &[]),
         },
@@ -166,7 +169,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "phone_sms_send",
-            description: "Send a message from the person's own number, through Google Messages (RCS when both sides have it, else SMS, with Messages' own retry and failure state). In order: (1) an answer through Messages' own live reply notification, when one is waiting for that person (needs Notification access for Zeron); (2) otherwise Google Messages is driven on the phone (opens the conversation, types, taps Send; it unlocks the phone first if the person allows that, takes over the screen for a few seconds, and, while the person is using the phone, QUEUES the text instead of failing: the reply says queued, the person gets a notification with Send now / Edit / Cancel, and it is retried when they are idle ~25 s, for up to 10 min; read the outcome with phone_sms_queue). A bare SMS from the radio is used ONLY when via is \"sms\"; it is never the default. via \"rcs\" sends only if Google Messages says the transport is RCS, else nothing is sent. READ THE REPLY: `transport` says which way it went, `providerState` what Google Messages shows (sent, queued, failed), `deliveryConfirmed` is true only when the carrier reported delivery (plain SMS) and is always false for chats, which give no receipt. A failure comes back as an error starting NOT SENT or NOT DELIVERED, and the person gets a notification; a message still queued or missing 30 s later also notifies the person. Never tell anyone a text arrived unless `deliveryConfirmed` is true; say it was sent. The person may have the phone ask them to confirm each send (then this call waits up to 60 s for their answer). It is a real message to a real person, from the user: send only what they asked for.",
+            description: "Send a message from the person's own number, through Google Messages (RCS when both sides have it, else SMS, with Messages' own retry and failure state). A GROUP conversation (a thread_id from phone_sms_threads with `group: true`) works too: it goes through Google Messages by the conversation itself (never as a bare SMS, no attachments yet), with the same queue, duplicate check, question, cancel and provider check, and is verified by the group's own thread. In order: (1) an answer through Messages' own live reply notification, when one is waiting for that person (needs Notification access for Zeron); (2) otherwise Google Messages is driven on the phone (opens the conversation, types, taps Send; it unlocks the phone first if the person allows that, takes over the screen for a few seconds, and, while the person is using the phone, QUEUES the text instead of failing: the reply says queued, the person gets a notification with Send now / Edit / Cancel, and it is retried when they are idle ~25 s, for up to 10 min; read the outcome with phone_sms_queue). A bare SMS from the radio is used ONLY when via is \"sms\"; it is never the default. via \"rcs\" sends only if Google Messages says the transport is RCS, else nothing is sent. READ THE REPLY: `transport` says which way it went, `providerState` what Google Messages shows (sent, queued, failed), `deliveryConfirmed` is true only when the carrier reported delivery (plain SMS) and is always false for chats, which give no receipt. A failure comes back as an error starting NOT SENT or NOT DELIVERED, and the person gets a notification; a message still queued or missing 30 s later also notifies the person. Never tell anyone a text arrived unless `deliveryConfirmed` is true; say it was sent. The person may have the phone ask them to confirm each send (then this call waits up to 60 s for their answer). It is a real message to a real person, from the user: send only what they asked for.",
             input_schema: schema(json!({
                 "to": { "type": "string", "description": "A phone number. Give this or thread_id." },
                 "thread_id": { "type": "string", "description": "A one-to-one conversation's id from phone_sms_threads. Give this or to." },
