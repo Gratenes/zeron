@@ -186,7 +186,7 @@ const CLAUDE_CREDENTIALS_TTL: Duration = Duration::from_secs(10);
 const FLOW_TTL: Duration = Duration::from_secs(15 * 60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 
-const IDENTITY_RETRY: Duration = Duration::from_secs(5 * 60);
+pub(super) const IDENTITY_RETRY: Duration = Duration::from_secs(5 * 60);
 const MAX_IDENTITY_CACHE_ENTRIES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,7 +207,7 @@ static BEFORE_EXISTING_WRITE_COMMIT: Mutex<Option<Box<dyn FnOnce() -> bool + Sen
 static CREATE_NEW_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone)]
-enum IdentityLookup {
+pub(super) enum IdentityLookup {
     Known(String, SlotProfile, Option<String>),
     Failed(Instant),
 }
@@ -4059,13 +4059,24 @@ impl AgentAccounts {
             // vouch for: the identity settling matches it against the saved
             // logins without asking anyone.)
             let raw_credentials = credentials.clone();
-            // The identity file is written by every chat's CLI, not only by a
-            // sign-in: the secret decides whose login this is (see [`identity`]).
-            // What follows (ownership, the saved login) is of that account; the
-            // file's own claim is what the scope checks and the cache go by.
+            // The file's own claim, and whether the secret is that account's.
+            // What follows (the settled identity, ownership, the saved login) is
+            // of the account the secret turns out to be; the claim is what the
+            // scope checks and the cache go by.
             let claimed_key = account_key.clone();
+            let claim_check = match raw_credentials.as_ref() {
+                Some(creds) if !cached_hit => Some(
+                    self.verify_claude_credential_ownership(&account_key, &email, &oauth, creds)
+                        .await,
+                ),
+                _ => None,
+            };
+            let claim_verified = match claim_check {
+                Some((ownership, _)) => ownership == ClaudeCredentialOwnership::Verified,
+                None => raw_credentials.is_some(),
+            };
             let oauth = self
-                .settle_claude_identity(oauth, raw_credentials.as_ref())
+                .settle_claude_identity(oauth, raw_credentials.as_ref(), claim_verified)
                 .await;
             let Some(email) = str_field(&oauth, "emailAddress") else {
                 return (None, None);
@@ -4074,9 +4085,18 @@ impl AgentAccounts {
             if !cached_hit
                 && let Some(ref creds) = credentials
             {
-                let (ownership, used_async_lookup) = self
-                    .verify_claude_credential_ownership(&account_key, &email, &oauth, creds)
-                    .await;
+                // The check made of the claim stands when the account settled
+                // to is the claimed one; else the settled account's is made
+                // (the profile lookup is shared, so no second request).
+                let (ownership, used_async_lookup) = match claim_check {
+                    Some(check) if account_key == claimed_key => check,
+                    other => {
+                        let (ownership, used) = self
+                            .verify_claude_credential_ownership(&account_key, &email, &oauth, creds)
+                            .await;
+                        (ownership, used || other.is_some_and(|(_, first)| first))
+                    }
+                };
                 match ownership {
                     ClaudeCredentialOwnership::Verified => {
                         let sample_changed = if used_async_lookup {

@@ -117,6 +117,7 @@ impl AgentAccounts {
         &self,
         oauth_account: Value,
         credentials: Option<&Value>,
+        claim_verified: bool,
     ) -> Value {
         let Some((refresh, access)) = credentials.and_then(token_pair) else {
             return oauth_account;
@@ -125,7 +126,9 @@ impl AgentAccounts {
         let claimed = identity_key(&oauth_account);
         let claim = oauth_account.clone();
         let mut chosen = oauth_account;
-        let mut confirmed = true;
+        // The claim stands on more than the file's word only when the engine's
+        // ownership check took the pair for the claimed account.
+        let mut confirmed = claim_verified;
         // What the last look found, read out so no lock is held over the
         // profile call below.
         let last = {
@@ -148,13 +151,18 @@ impl AgentAccounts {
             }
             // A guess from an earlier look is checked again until the token's
             // owner answers.
-            if !confirmed && let Some((owner, email)) = self.claude_token_owner(&access).await {
-                confirmed = true;
+            if !confirmed && let Some((owner, email)) = self.token_owner_of(credentials, &access).await {
                 if Some(&owner) == claimed.as_ref() {
                     chosen = claim.clone();
-                } else if Some(&owner) != previous.key.as_ref() {
+                    confirmed = true;
+                } else if Some(&owner) == previous.key.as_ref() {
+                    confirmed = true;
+                } else if self.is_saved_account(&owner) {
                     chosen = self.identity_for(&owner, &email);
+                    confirmed = true;
                 }
+                // (An owner that is no saved account settles nothing: asked
+                // again at the next look.)
             }
         } else if let [owner] = self.claude_slots_holding(&refresh, "").as_slice()
             && Some(&owner.account_key) != claimed.as_ref()
@@ -162,6 +170,7 @@ impl AgentAccounts {
             tracing::warn!(claimed = ?claimed, owner = %owner.id,
                 "the live Claude login belongs to another saved account than the identity file names; taking it for its owner");
             chosen = slot_identity(owner);
+            confirmed = true;
         } else if last.is_none()
             && self.claimed_slot_holds_another_login(claimed.as_deref(), &refresh)
         {
@@ -170,16 +179,16 @@ impl AgentAccounts {
             // by a chat on that account reads exactly like a sign-in to it.
             // Only the token's owner can say; with no answer the claim stands
             // unconfirmed, so it neither retires a folder nor overwrites a slot.
-            match self.claude_token_owner(&access).await {
+            match self.token_owner_of(credentials, &access).await {
                 Some((owner, _)) if Some(&owner) == claimed.as_ref() => {}
-                Some((owner, email)) => {
+                Some((owner, email)) if self.is_saved_account(&owner) => {
                     tracing::warn!(claimed = ?claimed, %owner,
                         "the live Claude login belongs to another account than the identity file names; taking it for its owner");
                     chosen = self.identity_for(&owner, &email);
                 }
-                None => {
+                _ => {
                     tracing::warn!(claimed = ?claimed,
-                        "a new live Claude login under a saved account's name, and its owner couldn't be checked; not trusting the name yet");
+                        "a new live Claude login under a saved account's name, and its owner couldn't be checked or isn't saved; not trusting the name yet");
                     confirmed = false;
                 }
             }
@@ -192,18 +201,26 @@ impl AgentAccounts {
             // account's own CLI refreshing its token while a chat's stamp of
             // another account sits in the identity file. The token's owner
             // tells them apart; the stamp alone never does.
-            match self.claude_token_owner(&access).await {
+            match self.token_owner_of(credentials, &access).await {
                 Some((owner, _)) if Some(&owner) == claimed.as_ref() => {}
                 Some((owner, _)) if Some(&owner) == last.key.as_ref() => {
                     tracing::warn!(was = ?last.key, claimed = ?claimed,
                         "the live Claude login was refreshed under another account's stamp; its token is still the account it was seen as");
                     chosen = last.oauth.clone();
                 }
-                Some((owner, email)) => {
+                Some((owner, email)) if self.is_saved_account(&owner) => {
                     tracing::warn!(claimed = ?claimed, %owner,
                         "the live Claude login belongs to another account than the identity file names; taking it for its owner");
                     chosen = self.identity_for(&owner, &email);
                 }
+                // An owner that is no saved account is no switch to take on a
+                // stamp's say-so alone: the claim (or the account it was seen
+                // as) stands, unconfirmed, until the files agree.
+                Some(_) if last.claimed == claimed => {
+                    chosen = last.oauth.clone();
+                    confirmed = false;
+                }
+                Some(_) => confirmed = false,
                 // No answer: a claim that was already a known stamp before the
                 // tokens changed says nothing new. Keep the account, but as
                 // unconfirmed: nothing is retired on its strength.
@@ -244,6 +261,31 @@ impl AgentAccounts {
             .is_some_and(|held| held != refresh)
     }
 
+    /// Who the live secret belongs to: what the secret itself names when it
+    /// does, else Anthropic's profile endpoint says (`claude_token_owner`).
+    async fn token_owner_of(
+        &self,
+        credentials: Option<&Value>,
+        access: &str,
+    ) -> Option<(String, String)> {
+        let named = credentials.and_then(|c| c.get("claudeAiOauth")).and_then(|oauth| {
+            let uuid = str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "account_uuid"));
+            let email = str_field(oauth, "emailAddress").or_else(|| str_field(oauth, "email"));
+            uuid.or_else(|| email.clone()).map(|uuid| (uuid, email.unwrap_or_default()))
+        });
+        match named {
+            Some(owner) => Some(owner),
+            None => self.claude_token_owner(access).await,
+        }
+    }
+
+    /// Whether `key` is one of the saved Claude accounts.
+    fn is_saved_account(&self, key: &str) -> bool {
+        self.read_slots(HarnessId::ClaudeCode)
+            .iter()
+            .any(|s| s.account_key == key)
+    }
+
     /// The identity of account `owner`: its saved slot's, or a bare one.
     fn identity_for(&self, owner: &str, email: &str) -> Value {
         self.read_slots(HarnessId::ClaudeCode)
@@ -256,24 +298,33 @@ impl AgentAccounts {
     /// Who a Claude access token belongs to, from Anthropic's profile
     /// endpoint: `(account uuid, email)`. `None`: no answer.
     pub(super) async fn claude_token_owner(&self, access: &str) -> Option<(String, String)> {
-        let reply = self
-            .inner
-            .http
-            .get(&self.inner.endpoints.claude_profile)
-            .bearer_auth(access)
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-            .ok()?;
-        if !reply.status().is_success() {
-            return None;
-        }
-        let profile: Value = reply.json().await.ok()?;
-        let account = profile.get("account")?;
-        let email = str_field(account, "email_address").or_else(|| str_field(account, "email"));
-        let uuid = str_field(account, "uuid").or_else(|| email.clone())?;
-        Some((uuid, email.unwrap_or_default()))
+        // One lookup per token, shared with the ownership check (agent_accounts'
+        // `identities`): asking twice would only spend the profile endpoint.
+        let print = format!(
+            "claude-code:{}",
+            crate::repos::hex(&Sha256::digest(access.as_bytes()))
+        );
+        let cached = lock(&self.inner.identities).get(&print).cloned();
+        let known = match cached {
+            Some(super::IdentityLookup::Known(key, profile, org)) => Some((key, profile, org)),
+            Some(super::IdentityLookup::Failed(at)) if at.elapsed() < super::IDENTITY_RETRY => {
+                return None;
+            }
+            _ => {
+                let known = self.anthropic_identity_with_org("claude-code", access).await;
+                let lookup = match &known {
+                    Some((key, profile, org)) => {
+                        super::IdentityLookup::Known(key.clone(), profile.clone(), org.clone())
+                    }
+                    None => super::IdentityLookup::Failed(std::time::Instant::now()),
+                };
+                lock(&self.inner.identities).insert(print, lookup);
+                known
+            }
+        };
+        let (key, profile, _) = known?;
+        let uuid = key.strip_prefix("claude-code:").unwrap_or(&key).to_owned();
+        Some((uuid, profile.email))
     }
 
     /// The account key of the live Claude login, given the identity file's
