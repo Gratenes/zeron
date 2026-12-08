@@ -14,6 +14,10 @@ class PhoneTestSendReceiver : BroadcastReceiver() {
                 val sms = PhoneSms(context)
                 when (intent.getStringExtra("tool")) {
                     "attachment" -> return@runCatching sms.attachment(intent.getStringExtra("message_id") ?: "", intent.getStringExtra("part_id") ?: "").toString().take(600)
+                    "call" -> {
+                        val reply = PhoneTools(context, PhoneSettings(context)).call(intent.getStringExtra("name") ?: "ping", intent.getStringExtra("args") ?: "{}", "{}")
+                        return@runCatching "${reply.ok} ${reply.json}"
+                    }
                     "setting" -> {
                         val st = PhoneSettings(context)
                         val name = intent.getStringExtra("name") ?: ""
