@@ -75,12 +75,6 @@ import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.FileMatch
 
-/**
- * The composer, shared by sessions and the new-session page. One tonal
- * surface with two states: a resting one-line capsule — [+] Message… [↑] —
- * and, while focused or holding a draft, a card with staged photos and the
- * full-width prompt above a toolbar of context chips.
- */
 @Composable
 fun ComposerSurface(
     model: ComposerModel,
@@ -124,7 +118,6 @@ fun ComposerSurface(
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
                             .onFocusChanged { focused = it.isFocused }
-                            // Hardware keyboards: Ctrl/⌘+Enter sends (plain Enter is a newline).
                             .onPreviewKeyEvent { e ->
                                 val send = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
                                     e.key == androidx.compose.ui.input.key.Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
@@ -153,7 +146,6 @@ fun ComposerSurface(
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .drawWithContent {
                                 drawContent()
-                                // Chips scrolling under the send button fade out.
                                 val fade = 24.dp.toPx()
                                 drawRect(
                                     Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - fade, endX = size.width),
@@ -174,7 +166,6 @@ fun ComposerSurface(
     }
 }
 
-/** Staged attachments above the prompt, each removable: thumbnails for pictures, a name tile for the rest. */
 @Composable
 private fun StagedThumbnails(model: ComposerModel) {
     Row(
@@ -212,7 +203,6 @@ private fun StagedThumbnails(model: ComposerModel) {
     }
 }
 
-/** [+] → Photos / Take photo / Files (any type) / Paste image, staged into the composer. */
 @Composable
 private fun AttachButton(model: ComposerModel, enabled: Boolean) {
     val context = LocalContext.current
@@ -244,7 +234,6 @@ private fun AttachButton(model: ComposerModel, enabled: Boolean) {
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Staging.MAX_ATTACHMENTS)) { add(it) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { add(it) }
-    // The camera writes into a cache file the FileProvider shares with it.
     var capture by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val uri = capture
@@ -281,7 +270,6 @@ private fun AttachButton(model: ComposerModel, enabled: Boolean) {
     }
 }
 
-/** Files matching the `@query` being typed, shown above the composer. */
 @Composable
 fun MentionSuggestions(model: ComposerModel, search: suspend (String) -> List<FileMatch>, modifier: Modifier = Modifier) {
     val query = model.activeQuery()?.second
@@ -328,12 +316,6 @@ fun MentionSuggestions(model: ComposerModel, search: suspend (String) -> List<Fi
     }
 }
 
-/**
- * An expressive choice menu: one group, inline section labels, a trailing
- * check on the choice. Long ones ([PickerSearch.SEARCH_AT] choices or more)
- * open as a [ChoiceSheet] instead, searchable from the bottom; [searchable]
- * forces the sheet for menus that grow with the workspace.
- */
 @Composable
 fun ChoiceMenu(
     expanded: Boolean,

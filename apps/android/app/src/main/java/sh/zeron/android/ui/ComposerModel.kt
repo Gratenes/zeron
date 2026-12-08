@@ -26,26 +26,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * A file staged in the composer before sending. Pictures are downscaled JPEGs
- * with a [thumb]; anything else travels as the picked bytes, untouched.
- */
 class StagedAttachment(val id: String, val name: String, val mime: String, val bytes: ByteArray, val thumb: ImageBitmap?) {
     val outgoing get() = OutgoingAttachment(name, mime, bytes)
 }
 
-/** Why a picked file was not staged, in words for a toast. */
 class StagingException(message: String) : Exception(message)
 
-/**
- * What's being composed: the prompt (with its cursor, for `@` mentions),
- * staged attachments, and the mention tokens it shows.
- */
 @Stable
 class ComposerModel(initial: String = "") {
     var value by mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
     val attachments = mutableStateListOf<StagedAttachment>()
-    /** `@name` shown in the composer → the file it stands for. */
     private val tokens = LinkedHashMap<String, FileMatch>()
 
     val text: String get() = value.text
@@ -61,7 +51,6 @@ class ComposerModel(initial: String = "") {
         tokens.clear()
     }
 
-    /** The `@query` being typed at the cursor: its start offset and query. */
     fun activeQuery(): Pair<Int, String>? {
         val t = value.text
         if (!value.selection.collapsed) return null
@@ -79,7 +68,6 @@ class ComposerModel(initial: String = "") {
         return null
     }
 
-    /** Replace the `@query` with a token for `file` (parent folder on basename clashes). */
     fun insertMention(file: FileMatch) {
         val (start, _) = activeQuery() ?: return
         val parts = file.path.trim('/').split('/')
@@ -93,7 +81,6 @@ class ComposerModel(initial: String = "") {
         value = TextFieldValue(next, TextRange(start + token.length + 1))
     }
 
-    /** The text to send: live tokens become canonical `zeron-file:` links. */
     fun encoded(): String {
         var out = value.text
         for ((token, file) in tokens.entries.sortedByDescending { it.key.length }) {
@@ -111,11 +98,6 @@ object Staging {
     /** Everything staged at once lives in memory until it is sent. */
     const val MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
-    /**
-     * Read a picked file (off the main thread). Pictures are downscaled to
-     * JPEG; every other type is kept byte for byte. Throws [StagingException]
-     * with a reason the user can read.
-     */
     suspend fun stage(context: Context, uri: Uri): StagedAttachment = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var name: String? = null

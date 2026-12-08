@@ -85,60 +85,33 @@ import sh.zeron.android.design.ZIcons
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** One model in the picker. */
 data class ModelPickerRow(val id: String, val label: String, val detail: String?)
 
-/** One provider in the picker: its tab and its models, loaded when the picker opens. */
 class ModelPickerTab(
     val harness: String,
     val label: String,
-    /** Over the list: what picking here does to the chat. */
     val footer: String? = null,
     val load: suspend () -> List<ModelPickerRow>,
 )
 
-/**
- * `block`'s answer, or null after `ms` — even when it can't be cancelled (an
- * FFI call waiting on a host that doesn't answer keeps running, unwatched).
- */
 suspend fun <T> within(ms: Long, block: suspend () -> T): T? {
     val answer = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async { runCatching { block() }.getOrNull() }
     return kotlinx.coroutines.withTimeoutOrNull(ms) { answer.await() }
 }
 
-/** The model picker's search and sort rules (JVM-tested). */
 object ModelPickerSearch {
-    /** The sorts the picker offers: the provider's own order, or by name. */
     val SORTS = listOf(PickerSort.Default, PickerSort.Name)
 
-    /** Offered once any provider lists this many models (OpenCode can offer hundreds). */
     fun offered(lists: Collection<List<ModelPickerRow>?>): Boolean =
         lists.any { (it?.size ?: 0) >= PickerSearch.SEARCH_AT }
 
-    /**
-     * One provider's [rows] in [sort] order, then those matching [query]:
-     * by name first, then by id, description or the provider's [label].
-     */
     fun rows(rows: List<ModelPickerRow>, query: String, sort: PickerSort, label: String? = null): List<ModelPickerRow> =
         PickerSearch.filter(PickerSearch.sorted(rows, sort, { it.label }), query, { it.label }) { listOf(it.id, it.detail, label) }
 
-    /**
-     * The page a search should show: [at] while it has a match, else the
-     * first provider that does (a search spans them all), else [at].
-     */
     fun page(at: Int, matches: List<Int>): Int =
         if (matches.getOrElse(at) { 0 } > 0) at else matches.indexOfFirst { it > 0 }.takeIf { it >= 0 } ?: at
 }
 
-/**
- * The model picker (iOS `ModelPickerViewController`): a sheet sized to its
- * list. A left-aligned title says where the chat runs; with more than one
- * provider a switcher sits over swipeable pages (the current provider
- * first). Models sit right on the sheet — no cards, no rules — and the
- * current one is held in a soft accent tint with a check. A long list gets
- * a search, with the sort beside it, at the sheet's foot: it filters every
- * provider's page, so a swipe keeps the search.
- */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ModelPickerSheet(
@@ -162,8 +135,6 @@ fun ModelPickerSheet(
     var query by remember { mutableStateOf("") }
     var sort by rememberPickerSort("models", ModelPickerSearch.SORTS)
 
-    // The current provider first, then the rest, so a swipe lands on a loaded
-    // list; a provider that joins later (the host's list arrived) loads then.
     val started = remember { HashSet<String>() }
     LaunchedEffect(tabs.map { it.harness }) {
         for (tab in tabs.sortedBy { it.harness != harness }) {
@@ -174,7 +145,6 @@ fun ModelPickerSheet(
             }
         }
     }
-    // Changing provider ticks, as the thumb crosses.
     LaunchedEffect(pager) {
         var last = pager.currentPage
         snapshotFlow { pager.currentPage }.collect {
@@ -189,7 +159,6 @@ fun ModelPickerSheet(
         current = tab.harness to row.id
         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         onPick(tab.harness, row)
-        // A beat to see the selection land.
         scope.launch {
             delay(220)
             sheet.hide()
@@ -197,7 +166,6 @@ fun ModelPickerSheet(
         }
     }
 
-    // Tall enough for the longest provider's list, up to most of the screen.
     val screen = LocalConfiguration.current.screenHeightDp.dp
     val longest = tabs.indices.maxOfOrNull { ix ->
         val list = rows[tabs[ix].harness]
@@ -229,7 +197,6 @@ fun ModelPickerSheet(
         sheetState = sheet,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        // "Model" over where it runs (with one provider, that provider first), and a close button.
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).semantics { contentDescription = "Model, $host" }) {
                 Text("Model", style = MaterialTheme.typography.headlineSmallEmphasized)
@@ -293,10 +260,8 @@ fun ModelPickerSheet(
     }
 }
 
-/** The search pill and its padding at the sheet's foot. */
 private val SEARCH_BAR = 68.dp
 
-/** One provider's models, in the picker's sort and narrowed by its search: a notice over them when there's something to know. */
 @Composable
 private fun ProviderPage(
     tab: ModelPickerTab,
@@ -309,7 +274,6 @@ private fun ProviderPage(
 ) {
     val visible = remember(rows, query, sort) { ModelPickerSearch.rows(rows.orEmpty(), query, sort, tab.label) }
     Column(Modifier.fillMaxSize()) {
-        // The current model in view once the list arrives (it may sit below the fold); a search starts at its best match.
         val list = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(rows != null, sort) {
             val at = visible.indexOfFirst { tab.harness == current.first && it.id == current.second }
@@ -341,7 +305,6 @@ private fun ProviderPage(
     }
 }
 
-/** A model: its name over a line or two of what it's for. The current one sits in a soft accent tint with a check. */
 @Composable
 private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -385,7 +348,6 @@ private fun ModelRow(row: ModelPickerRow, current: Boolean, onClick: () -> Unit)
     }
 }
 
-/** What to know before picking ("Your next message continues this chat with Codex"): a quiet tinted line over the list. */
 @Composable
 private fun Notice(text: String) {
     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -397,7 +359,6 @@ private fun Notice(text: String) {
     }
 }
 
-/** A loading row: two soft bars that breathe until the models arrive. */
 @Composable
 private fun Skeleton(seed: Int) {
     val pulse = rememberInfiniteTransition(label = "skeleton")
@@ -410,17 +371,11 @@ private fun Skeleton(seed: Int) {
     }
 }
 
-/**
- * A capsule track of provider segments (mark + name) with a thumb that
- * follows the pages under it, finger for finger. When the names don't all
- * fit, the track scrolls and keeps the chosen one in view.
- */
 @Composable
 private fun ProviderSwitcher(tabs: List<ModelPickerTab>, pager: PagerState, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val bounds = remember { mutableStateMapOf<Int, Rect>() }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
-    // Few enough to share the width equally (iOS fits names when they do).
     val equal = tabs.size <= 3
     val position = pager.currentPage + pager.currentPageOffsetFraction
     LaunchedEffect(pager.currentPage, bounds.size) {
@@ -435,7 +390,6 @@ private fun ProviderSwitcher(tabs: List<ModelPickerTab>, pager: PagerState, onSe
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
         Box(Modifier.fillMaxHeight().then(if (equal) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll))) {
-            // The thumb, between the two segments the pager is between.
             val lower = position.toInt().coerceIn(0, tabs.lastIndex)
             val upper = (lower + 1).coerceAtMost(tabs.lastIndex)
             val t = (position - lower).coerceIn(0f, 1f)
@@ -476,7 +430,6 @@ private fun ProviderSwitcher(tabs: List<ModelPickerTab>, pager: PagerState, onSe
                     ) {
                         HarnessMark(tab.harness, 16.dp, tint = color)
                         Spacer(Modifier.width(7.dp))
-                        // The tab is short on room: "Claude", not "Claude Code".
                         Text(
                             if (tab.label == "Claude Code") "Claude" else tab.label,
                             style = MaterialTheme.typography.labelLarge,
