@@ -64,11 +64,15 @@ local recent = ui.persist("shell_session_tabs_recent", {} :: { string })
 
 local shown = ui.computed(function(): { string }
 	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
 	for _, key in splits.tabs:get() do
-		for _, id in splits.panes(key) do
-			if chat_of(id) then
-				table.insert(out, key)
-				break
+		if not seen[key] then
+			for _, id in splits.panes(key) do
+				if chat_of(id) then
+					seen[key] = true
+					table.insert(out, key)
+					break
+				end
 			end
 		end
 	end
@@ -536,21 +540,37 @@ local Tab = ui.component(function(props: { chat: string, strip: any, join: boole
 	}
 end)
 
+local function read_num(v: any): number
+	if type(v) == "function" then
+		local n = v()
+		return if type(n) == "number" then n else 0
+	end
+	return if type(v) == "number" then v else 0
+end
+
 -- `window_x`: how far the page's room stands from the window's left, followed
 -- as the sidebar moves. `width`: the window's. `start`: where the tabs start
 -- in the window. `right`: how far they keep from its right edge.
 -- `join`: a chat dragged onto a tab joins it, composed together (false where the page
 -- shows one chat at a time: Zeron v2's).
-function M.Strip(props: { window_x: () -> number, width: () -> number, start: () -> number, right: () -> number, join: boolean? }): Node
-	local join = props.join ~= false
+function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, start: (() -> number)?, right: (() -> number)?, left: (() -> number)?, join: boolean? }): Node
+	local p = props or {} :: any
+	local join = p.join ~= false
 	-- Each edge fades in full as soon as tabs run a little past it: a band only
 	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
 	-- few points. Over the last few, as the end comes to rest, it goes.
 	local offset = ui.state("shell_session_tabs_offset", 0)
+	local view = if p.width == nil then ui.ref() else nil
 	local content = ui.ref()
-	local start_at = ui.computed(props.start)
+	local start_source = p.start or p.left
+	local start_at = ui.computed(function(): number
+		return read_num(start_source)
+	end)
 	local rest_room = ui.computed(function(): number
-		return math.max(0, props.width() - start_at:get() - props.right())
+		if p.width ~= nil then
+			return math.max(0, read_num(p.width) - start_at:get() - read_num(p.right))
+		end
+		return math.max(0, (view and view.width) or 0)
 	end)
 	local strip = TabStrip.new {
 		key = "session_tab",
@@ -580,15 +600,16 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 		rounded = "$radius.lg",
 	}
 	local function bands(): { number }
-		local at = offset:get()
-		local past = (content.width or 0) - rest_room:get() - at
+		local at = offset:get() or 0
+		local room = rest_room:get() or 0
+		local past = (content.width or 0) - room - at
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
 	ui.effect(function()
 		local s = route.session:get()
 		local list = shown:get()
 		local total = content.width or 0
-		local room = rest_room:get()
+		local room = rest_room:get() or 0
 		strip.order:get()
 		if not s or room <= 0 then
 			return
@@ -605,10 +626,11 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 		local left = 0
 		local gap = (ui.theme.get("zeron.space.hair") :: number?) or 2
 		for _, id in list do
-			local w = tab_refs[id].width
+			local r = tab_refs[id]
+			local w = if r then r.width or 0 else 0
 			if splits.current_key() == id then
 				local right = left + w
-				local at = offset:peek()
+				local at = offset:peek() or 0
 				local want = at
 				if w + 2 * FADE >= room then
 					want = left - (room - w) / 2
@@ -630,7 +652,7 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 	return ui.row {
 		absolute = true,
 		left = function(): number
-			return -props.window_x()
+			return -read_num(p.window_x)
 		end,
 		right = 0,
 		top = function(): number
@@ -651,10 +673,11 @@ function M.Strip(props: { window_x: () -> number, width: () -> number, start: ()
 			window_drag = true,
 			pointer_events = "auto",
 			pr = function(): any
-				return ui.raw(props.right(), "clear of the title bar's controls at the right")
+				return ui.raw(read_num(p.right), "clear of the title bar's controls at the right")
 			end,
 			strip.Frame(ui.scroll_x {
 				id = "session-tabs-scroll",
+				ref = view,
 				offset = offset,
 				grow = 1,
 				min_w = 0,

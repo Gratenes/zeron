@@ -931,8 +931,14 @@ impl AgentAccounts {
                 // The live login's token is the CLI's to refresh: read it
                 // where the CLI keeps it.
                 HarnessId::ClaudeCode if is_live => {
-                    let (credentials, _) =
-                        self.read_claude_credentials_cached(&slot.account_key).await;
+                    let org = slot
+                        .claude_config
+                        .as_ref()
+                        .and_then(|cc| cc.get("oauthAccount"))
+                        .and_then(|oa| str_field(oa, "organizationUuid"));
+                    let (_, credentials, _, _) = self
+                        .read_claude_credentials_sample(&slot.account_key, org.as_deref())
+                        .await;
                     credentials
                         .as_ref()
                         .and_then(|c| c.get("claudeAiOauth"))

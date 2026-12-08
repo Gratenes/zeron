@@ -62,6 +62,7 @@ fn claude_slot(uuid: &str, access: &str, refresh: &str, expires_at: i64) -> Slot
         created_at: None,
         store_key: None,
         source_fingerprint: None,
+        credentials_verified: false,
     }
 }
 

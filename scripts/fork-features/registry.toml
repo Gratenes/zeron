@@ -30,9 +30,9 @@ base = "origin/main"
 # box drawing in zgx-terminal, the panic banner that clears itself). A merge
 # that brings upstream's pin back changes this line in Cargo.toml: check.py
 # fails until the new pin is shown to carry them and this is updated.
-zgx_pin = "f52d0cd65e6863f0c362f44106d487a6df060951"
-# (Gratenes/zgx pc-local-95e8d09e: upstream 95e8d09ea + the five commits below, in order.)
-zgx_pin_carries = ["69d63956", "7996d856", "340a9368", "7a7e35c5", "f52d0cd6"]
+zgx_pin = "19b9daae589f0a108a8a112c8ab6abfed6b0f18e"
+# (Gratenes/zgx pc-local-d6b5f175: upstream d6b5f1758 + the five commits below, in order.)
+zgx_pin_carries = ["6594663d", "972cf97f", "6d70440e", "dc40fd67", "19b9daae"]
 
 # ---------------------------------------------------------------- zgx (the app)
 
@@ -120,17 +120,6 @@ markers = [
   ["crates/engine/src/agent_accounts.rs", 'retire_live_login_dir'],
 ]
 rust = [["zeron-engine", "identity::tests"]]
-
-[[feature]]
-id = "remote-catalog-relook"
-title = "A chat on another device keeps its Claude tab: an empty model list is no answer, the last good models stay, and a catalog short of an agent's models is looked at again (20 s to 5 min, bounded) while the composer stays there"
-owner = "553be3e3"
-markers = [
-  ["apps/zgx/src/chat.rs", 'fn models_listed'],
-  ["apps/zgx/src/chat.rs", 'fn relook_later'],
-  ["apps/zgx/src/chat.rs", 'fn relook_delay'],
-]
-rust = [["zeron-zgx", "an_empty_model_list_is_no_answer"], ["zeron-zgx", "a_catalog_short_of_an_agent_the_device_offers"], ["zeron-zgx", "a_short_catalog_is_looked_at_again"]]
 
 [[feature]]
 id = "providers-signed-out"
