@@ -378,6 +378,10 @@ markers = [
   ["crates/mcp/src/tools/phone.rs", 'phone_force_stop'],
   ["crates/mcp/src/tools/phone.rs", 'phone_settings_get'],
   ["crates/mcp/src/tools/phone.rs", '"attachments"'],
+  # the crates part of android-mine 982820824: group sends by thread id, screenshot scale, tap space, the keyboard guard, the draft field
+  ["crates/mcp/src/tools/phone.rs", 'allow_keyboard'],
+  ["crates/mcp/src/tools/phone.rs", 'GROUP conversation'],
+  ["crates/mcp/src/tools/phone.rs", 'taps_say_what_space_their_coordinates_are_in_and_refuse_the_keyboard'],
 ]
 rust = [["zeron-mcp", "phone"]]
 
