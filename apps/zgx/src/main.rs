@@ -46,8 +46,6 @@ mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
-#[cfg(windows)]
-mod video_wallpaper;
 mod visuals;
 #[cfg(test)]
 mod audit_shots;
@@ -313,18 +311,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     zeron_voice::release_models();
     about::install_on_quit();
     relaunch::after_quit();
-    // Windows: done, without the main thread's thread-locals dropped on the
-    // way out. zgx-desktop keeps its WebView2 environments in one; released
-    // by ExitProcess, after COM's own teardown, they crash (combase.dll), and
-    // every quit with a web view open was reported as a crash.
-    #[cfg(windows)]
-    {
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stderr().flush();
-        // SAFETY: this process, ended where it would have been anyway.
-        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0) };
-    }
     Ok(())
 }
 

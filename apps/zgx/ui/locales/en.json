@@ -494,8 +494,7 @@
         "projects_first": "Projects first",
         "empty_projects": "Empty projects",
         "activity": "Activity",
-        "activity_settings": "Activity settings…",
-        "side_chats": "Nest side chats"
+        "activity_settings": "Activity settings…"
       },
       "empty": "No sessions yet",
       "resize": "Resize sidebar",
@@ -504,9 +503,7 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep",
-      "side_chats_fold": "Fold side chats",
-      "side_chats_unfold": "Show side chats"
+      "asleep": "Asleep"
     },
     "git": {
       "pull_request": "Pull request",
@@ -1356,10 +1353,10 @@
         "terms": "background image picture new thread plugin scene",
         "none": "None",
         "none_description": "A new chat opens on the window itself.",
-        "image_description": "A picture of your own, a GIF or a video.",
-        "choose_title": "Choose a Background",
-        "images": "Images and videos",
-        "unsupported": "That file can't be shown. Choose a PNG, JPEG, GIF, MP4 or WebM.",
+        "image_description": "A picture of your own.",
+        "choose_title": "Choose a Background Image",
+        "images": "Images",
+        "unsupported": "That picture can't be shown. Choose a PNG or JPEG.",
         "couldnt_keep": "Zeron couldn't keep that picture. Try again.",
         "image": {
           "label": "Image",
@@ -1527,8 +1524,7 @@
         "label": "Global shortcut",
         "terms": "hotkey keys",
         "ready": "The shortcut works while another application has focus.",
-        "unavailable": "This shortcut is unavailable. Choose a different key combination.",
-        "taken": "Another app uses this shortcut. Choose a different key combination."
+        "unavailable": "This shortcut is unavailable. Choose a different key combination."
       },
       "destination": {
         "label": "Destination",
@@ -1551,9 +1547,7 @@
         "terms": "accessibility permission",
         "description": "Accessibility adds visible and off-screen application text. Screenshots work without it.",
         "allow": "Enable text capture"
-      },
-      "windows_description": "Press the shortcut while another app is in front: Zeron captures that window. Windows asks no permission. An Appshot carries the window's picture, not its text.",
-      "unsupported_description": "Appshots aren't available on this platform yet."
+      }
     },
     "providers": {
       "title": "Providers",
@@ -2866,8 +2860,6 @@
       "settings_page": "Settings: {title}",
       "go_to": "Go to",
       "frosted_glass": "Frosted glass",
-      "switch_to_dark": "Switch to dark mode",
-      "switch_to_light": "Switch to light mode",
       "search": "Search sessions, commands and files…",
       "app": "App",
       "reload_zeron": "Reload Zeron",
@@ -3188,8 +3180,7 @@
       "untitled": "Untitled chat"
     },
     "invocations": {
-      "couldnt_list": "Commands couldn't be listed",
-      "couldnt_list_skills": "Skills couldn't be listed"
+      "couldnt_list": "Commands couldn't be listed"
     },
     "reply_images": {
       "couldnt_read": "Couldn't be read"
@@ -3248,7 +3239,6 @@
       "edit_unavailable": "That message can't be edited now",
       "couldnt_stop_task": "Couldn't stop that process",
       "commands_or_skills": "commands or skills",
-      "couldnt_search_files": "Files couldn't be searched",
       "drop_to_mention": "Drop to mention",
       "mention_sections": {
         "files": "Files",

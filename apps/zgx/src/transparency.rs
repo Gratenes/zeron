@@ -2,6 +2,7 @@ use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    host.shared("system.popups_blur", !cfg!(windows));
     let shared = host.shared("system.reduced_transparency", false);
     #[cfg(windows)]
     {

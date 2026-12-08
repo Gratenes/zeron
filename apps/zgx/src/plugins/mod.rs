@@ -1423,7 +1423,6 @@ fn with_catalog(host: ScriptHost, ui: &Path) -> ScriptHost {
     if !locales.join("en.json").exists() {
         return host;
     }
-    let locales = if cfg!(windows) { windows_locales(&locales).unwrap_or(locales) } else { locales };
     host.i18n(locales, "en")
 }
 

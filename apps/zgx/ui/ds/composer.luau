@@ -990,7 +990,6 @@ return ui.component(function(props: Props): Node
 		sources = props.mentions or {},
 		enabled = props.mention_enabled,
 		empty = props.mention_empty,
-		failed = props.mention_failed,
 		on_choose = props.on_mention,
 		key = props.draft_key,
 		sections = props.mention_sections,

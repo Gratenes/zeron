@@ -28,7 +28,7 @@ function M.target_of(project: unknown, session: unknown): Target?
 end
 
 function M.base_name(path: string): string
-	return string.match(path, "[^/\\]+$") or path
+	return string.match(path, "[^/]+$") or path
 end
 
 return M

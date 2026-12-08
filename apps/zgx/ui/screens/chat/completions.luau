@@ -56,8 +56,6 @@ end
 
 function M.bind(b: Bind): { [string]: any }
 	local sources = ui.state(`{b.key}_mentions`, { ["/"] = {}, ["$"] = {} } :: any)
-	-- Whether the last search failed (said in the list, not "No files").
-	local search_failed = ui.state(`{b.key}_mention_search_failed`, false)
 	local function invocation_key(): string?
 		return Invocations.key(b.agent(), b.target())
 	end
@@ -239,7 +237,6 @@ function M.bind(b: Bind): { [string]: any }
 						})
 					end
 				end
-				search_failed:set(false)
 				sources:set { ["@"] = items, ["/"] = {}, ["$"] = {} }
 			end, function()
 				if gen ~= search_gen then

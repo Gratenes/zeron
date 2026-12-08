@@ -104,9 +104,6 @@ export type Props = {
 	counts: () -> { [string]: number },
 	loading: () -> boolean,
 	empty: (scope: string, query: string) -> string,
-	-- Why the list couldn't be had, said over what did come (and in place
-	-- of an empty scope's words).
-	failed: (() -> string?)?,
 	choose: (item: any) -> (),
 }
 
@@ -496,11 +493,8 @@ function M.Panel(props: Props): Node
 			w_full = true,
 			px = "$space.2",
 			items = "center",
-			ui.text { words, text_size = "$font.size.sm", color = color or "$text.tertiary" },
+			ui.text { words, text_size = "$font.size.sm", color = "$text.tertiary" },
 		}
-	end
-	local function failed(): string?
-		return if props.failed then props.failed() else nil
 	end
 	return ui.column {
 		id = "mention-launcher",

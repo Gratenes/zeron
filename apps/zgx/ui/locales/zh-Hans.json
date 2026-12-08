@@ -494,8 +494,7 @@
         "projects_first": "项目优先",
         "empty_projects": "空项目",
         "activity": "动态",
-        "activity_settings": "动态设置…",
-        "side_chats": "嵌套侧边对话"
+        "activity_settings": "动态设置…"
       },
       "empty": "暂无会话",
       "resize": "调整侧边栏大小",
@@ -504,9 +503,7 @@
       "empty_projects": "{n, plural, other {# 个空项目}}",
       "activity": "动态",
       "working": "进行中",
-      "asleep": "已休眠",
-      "side_chats_fold": "折叠侧边对话",
-      "side_chats_unfold": "显示侧边对话"
+      "asleep": "已休眠"
     },
     "git": {
       "pull_request": "拉取请求",
@@ -1527,8 +1524,7 @@
         "label": "全局快捷键",
         "terms": "快捷键 按键 hotkey keys",
         "ready": "其他应用处于前台时也可使用此快捷键。",
-        "unavailable": "此快捷键不可用。请选择其他组合键。",
-        "taken": "其他 App 正在使用此快捷键。请选择其他组合键。"
+        "unavailable": "此快捷键不可用。请选择其他组合键。"
       },
       "destination": {
         "label": "目标位置",
@@ -1551,9 +1547,7 @@
         "terms": "辅助功能 权限 accessibility permission",
         "description": "辅助功能可添加可见及屏幕外的应用文本。不启用也可以截图。",
         "allow": "启用文本截取"
-      },
-      "windows_description": "在其他 App 位于前台时按下快捷键：Zeron 会截取该窗口。Windows 无需授权。Appshot 只包含窗口的图像，不包含其中的文本。",
-      "unsupported_description": "此平台暂不支持 Appshots。"
+      }
     },
     "providers": {
       "title": "提供方",
@@ -2866,8 +2860,6 @@
       "settings_page": "设置：{title}",
       "go_to": "前往",
       "frosted_glass": "磨砂玻璃",
-      "switch_to_dark": "切换到深色模式",
-      "switch_to_light": "切换到浅色模式",
       "search": "搜索会话、命令和文件…",
       "app": "应用",
       "reload_zeron": "重新启动 Zeron",
@@ -3188,8 +3180,7 @@
       "untitled": "未命名对话"
     },
     "invocations": {
-      "couldnt_list": "无法列出命令",
-      "couldnt_list_skills": "无法列出技能"
+      "couldnt_list": "无法列出命令"
     },
     "reply_images": {
       "couldnt_read": "无法读取"
@@ -3248,7 +3239,6 @@
       "edit_unavailable": "暂时无法编辑该消息",
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
-      "couldnt_search_files": "无法搜索文件",
       "drop_to_mention": "松开以提及",
       "mention_sections": {
         "files": "文件",

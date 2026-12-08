@@ -39,9 +39,7 @@ end
 function M.choose()
 	host.open_files({
 		title = ui.t("settings.appearance.wallpaper.choose_title"):get(),
-		filters = {
-			{ ui.t("settings.appearance.wallpaper.images"):get(), table.move(videos(), 1, #videos(), #IMAGES + 1, table.clone(IMAGES)) },
-		},
+		filters = { { ui.t("settings.appearance.wallpaper.images"):get(), { "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff" } } },
 	}):after(function(files: { File })
 		local f = files[1]
 		if not f then
@@ -51,16 +49,7 @@ function M.choose()
 			local was = appearance.image:peek()
 			ui.batch(function()
 				M.problem:set("")
-				appearance.image:set({
-					path = kept.path,
-					name = kept.name,
-					w = kept.w,
-					h = kept.h,
-					x = 0.5,
-					y = 0.5,
-					zoom = 1,
-					poster = if kept.poster ~= "" then kept.poster else nil,
-				})
+				appearance.image:set({ path = kept.path, name = kept.name, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
 				appearance.choose("image")
 			end)
 			if was and was.path ~= kept.path then

@@ -178,10 +178,8 @@ local function inside(path: string, root: string?): string?
 	if not root or root == "" then
 		return nil
 	end
-	local r = string.gsub((slashed(root)), "/+$", "")
-	local head = string.sub(path, 1, #r + 1)
-	local same = if on_drive(r) then string.lower(head) == string.lower(r .. "/") else head == r .. "/"
-	if not same then
+	local r = string.gsub(root, "/+$", "")
+	if string.sub(path, 1, #r + 1) ~= r .. "/" then
 		return nil
 	end
 	local rest = string.sub(path, #r + 2)
@@ -213,13 +211,10 @@ function M.resolve(target: string, root: string?): Resolved?
 		if string.sub(rest, 1, 1) ~= "/" or string.find(rest, "?", 1, true) then
 			return nil
 		end
-		-- `file:///C:/…`: the drive's path.
-		raw = if string.match(rest, "^/%a:/") then string.sub(rest, 2) else rest
+		raw = rest
 	elseif string.find(target, "://", 1, true) or string.sub(target, 1, 7) == "mailto:" then
 		return nil
 	end
-	-- Windows' paths read as the others are, `/` between their parts.
-	raw = slashed(raw)
 	local p1, line1, column1, end1 = fragment(raw)
 	if not p1 then
 		return nil
@@ -234,7 +229,7 @@ function M.resolve(target: string, root: string?): Resolved?
 	end
 	local line, column = line1 or line2, column1 or column2
 	local end_line = if line1 then end1 else end2
-	if string.sub(path, 1, 1) == "/" or on_drive(path) then
+	if string.sub(path, 1, 1) == "/" then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then
 			return nil
 		end

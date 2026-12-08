@@ -64,10 +64,6 @@ export type Details = {
 	project_filter: State<boolean>?,
 	empty_projects: State<boolean>?,
 	keep_active: State<boolean>?,
-	-- Each session's side chats nested under it (a fold on the session
-	-- folds them away), where the caller lists them (a session's
-	-- `side_chats`). Off unless the caller says.
-	side_chats: State<boolean>?,
 }
 export type Sort = "updated" | "created"
 export type Section = { id: string, name: string, sessions: { string } }
@@ -727,10 +723,6 @@ return ui.component(function(props: Props): Node
 				out.project_of[s.id] = p
 				out.by_id[s.id] = s
 				table.insert(out.everything, s)
-				-- (Its side chats follow their rows as it does, not listed.)
-				for _, c in s.side_chats or {} do
-					out.by_id[c.id] = c
-				end
 			end
 		end
 		for _, s in follow(props.pinned, {} :: { Session }) do
@@ -1135,31 +1127,6 @@ return ui.component(function(props: Props): Node
 		card = { hide = hide, rest = rest, leave = leave }
 	end
 
-	-- The fold on a session with side chats nested under it: its chevron in
-	-- the row's line, down while they show, right once they're folded away
-	-- (they in a state still stay, as a group's do: `keep_active`).
-	local function side_fold_toggle(s: Session, cur: () -> Session, off: boolean): Node?
-		if off or not details.side_chats then
-			return nil
-		end
-		return ui.show(
-			function(): boolean
-				return nesting() and #(cur().side_chats or {}) > 0
-			end,
-			ui.presence(function(): string
-				return if side_open(s.id) then "open" else "closed"
-			end, function(kind: string): Node
-				local open = kind == "open"
-				return corner(
-					if open then "ds.sidebar.side_chats_fold" else "ds.sidebar.side_chats_unfold",
-					if open then "alt-arrow-down" else "alt-arrow-right",
-					function()
-						toggle_side(s.id)
-					end
-				)
-			end)
-		)
-	end
 	local function session_row(s: Session, by: Organize, place: Place?): Node
 		local in_flyout = place ~= nil and place.wide == true
 		local list_now = if place then place.list_now else nil
@@ -1358,7 +1325,6 @@ return ui.component(function(props: Props): Node
 				line(
 					title,
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
-					side_fold_toggle(s, cur, in_flyout or shelved),
 					subagents_pill(function(): number
 						return cur().subagents or 0
 					end),
@@ -2369,80 +2335,6 @@ return ui.component(function(props: Props): Node
 						return session_h(s, row_by) + gap_after
 					end,
 				})
-				-- Its side chats, a step in under it: all while it's unfolded (the
-				-- first few, then "Show N more"), else those in a state; the one
-				-- open always; not while it's being dragged.
-				local kids = if nest and not dragged then s.side_chats else nil
-				if kids and #kids > 0 then
-					local f = side_fold(s.id)
-					local key = `side:{s.id}`
-					local within: { [string]: boolean } = {}
-					local past = 0
-					for i, kid in kids do
-						if i <= GROUP_FIRST or kid.id == open_id or peeks(kid) then
-							within[kid.id] = true
-						else
-							past += 1
-						end
-					end
-					local xf = if past > 0 then more_fold(key) else nil
-					local paged = past > 0 and f.present
-					local inside = table.clone(chains[s.id])
-					table.insert(inside, f)
-					local past_first = table.clone(inside)
-					if xf then
-						table.insert(past_first, xf)
-					end
-					local up: { Session } = {}
-					local kid_chains: { [string]: { Fold } } = {}
-					for _, kid in kids do
-						local kc: { Fold }? = nil
-						if kid.id == open_id or peeks(kid) then
-							-- (Open, or in a state: it stays however it's folded.)
-							kc = chains[s.id]
-						elseif f.present then
-							if within[kid.id] then
-								kc = inside
-							elseif xf and xf.present then
-								kc = past_first
-							end
-						end
-						if kc then
-							table.insert(up, kid)
-							kid_chains[kid.id] = kc
-						end
-					end
-					for k, kid in up do
-						add({
-							kind = "session",
-							key = `s:{kid.id}`,
-							place = place,
-							chain = kid_chains[kid.id],
-							s = kid,
-							by = row_by,
-							under = s.id,
-							last = k == #up and not paged,
-							base = function(): number
-								return session_h(kid, row_by) + gap_after
-							end,
-						})
-					end
-					if paged then
-						add({
-							kind = "pager",
-							key = `more:{key}`,
-							pkey = key,
-							place = place,
-							chain = inside,
-							n = past,
-							under = s.id,
-							last = true,
-							base = function(): number
-								return SLOT + gap_after
-							end,
-						})
-					end
-				end
 			end
 			gap_rows(list, j + 1, chain, place)
 			counts[list] = j
@@ -3703,46 +3595,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 					}
 				end
 			end
-			-- A side chat's tree: a trunk of its own down from under its
-			-- session's mark, its elbow off that; the session's group's trunk
-			-- (and any outer one) running on past it unless the session ends
-			-- that one.
-			local function child_tree(parent: string): () -> Tree?
-				local pkey = `s:{parent}`
-				return function(): Tree?
-					local p = item_of(pkey)
-					if not p then
-						return nil
-					end
-					return {
-						trunk = function(): number
-							local q = item_of(pkey)
-							local at = if q and q.trunk then q.trunk() + SessionRow.BEND + SessionRow.REACH else 0
-							return at + SLOT / 2
-						end,
-						last = function(): boolean
-							local c = item_of(key)
-							return c ~= nil and c.last == true
-						end,
-						through = function(): { number }
-							local q = item_of(pkey)
-							local out: { number } = {}
-							if not q then
-								return out
-							end
-							if q.through then
-								for _, x in q.through() do
-									table.insert(out, x)
-								end
-							end
-							if q.trunk and q.last ~= true then
-								table.insert(out, q.trunk())
-							end
-							return out
-						end,
-					}
-				end
-			end
 			if it.kind == "title" then
 				node = section(locale.t(it.title :: string), fold.switch(it.fold :: () -> Fold, it.open :: State<boolean>), function(): number
 					return now().n or 0
@@ -3785,7 +3637,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				local says = SessionRow.pager_says(all_shown, function(): number
 					return now().n or 0
 				end)
-				local tree_now = if it.under then child_tree(it.under :: string) else tree_at(true)
+				local tree_now = tree_at(true)
 				node = on_tree(
 					row {
 						class = "group-pager",

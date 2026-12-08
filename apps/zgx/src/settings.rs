@@ -234,19 +234,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 ("name", Value::from(kept.name.as_str())),
                 ("w", Value::from(kept.w as f64)),
                 ("h", Value::from(kept.h as f64)),
-                // (A video's or GIF's first frame, "" for a picture.)
-                ("poster", Value::from(kept.poster.as_deref().unwrap_or_default())),
             ]))
         }
     });
-    #[cfg(windows)]
-    crate::video_wallpaper::watch_minimized(host);
     host.action("wallpaper.forget", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         if let Some(dir) = engine::data_dir() {
-            let dir = dir.join(WALLPAPER_DIR);
-            forget_wallpaper(&path, &dir);
-            forget_wallpaper(&poster_of(&path), &dir);
+            forget_wallpaper(&path, &dir.join(WALLPAPER_DIR));
         }
     });
     crate::quit_prompt::install(host);
@@ -282,7 +276,6 @@ struct KeptWallpaper {
     name: String,
     w: u32,
     h: u32,
-    poster: Option<String>,
 }
 
 fn screen_pixels() -> Option<(u32, u32)> {
@@ -295,32 +288,7 @@ fn screen_pixels() -> Option<(u32, u32)> {
             .map(|mode| (mode.pixel_width() as u32, mode.pixel_height() as u32))
             .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
     }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{LPARAM, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
-        unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> windows_sys::core::BOOL {
-            // SAFETY: `found` is the Vec passed below, alive for the call;
-            // the struct is sized as the call wants.
-            unsafe {
-                let mut info: MONITORINFO = std::mem::zeroed();
-                info.cbSize = size_of::<MONITORINFO>() as u32;
-                if GetMonitorInfoW(monitor, &mut info) != 0 {
-                    let r = info.rcMonitor;
-                    (*(found as *mut Vec<(u32, u32)>)).push(((r.right - r.left) as u32, (r.bottom - r.top) as u32));
-                }
-            }
-            1
-        }
-        let mut found: Vec<(u32, u32)> = Vec::new();
-        // SAFETY: every monitor of the desktop, each told to `each` with the
-        // Vec, which outlives the call.
-        unsafe {
-            EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut found as *mut _ as LPARAM);
-        }
-        found.into_iter().max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(target_os = "macos"))]
     None
 }
 
@@ -333,9 +301,6 @@ fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
 fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
     let source = std::path::Path::new(path);
     let meta = std::fs::metadata(source).map_err(|_| "not_found".to_string())?;
-    if is_video(path) {
-        return keep_video(source, meta.len(), dir, screen);
-    }
     if meta.len() > WALLPAPER_MAX_BYTES {
         return Err("invalid".into());
     }
@@ -344,61 +309,28 @@ fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>)
     let (mut w, mut h) = (image.width(), image.height());
     std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
     let mut ext = source.extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("png").to_ascii_lowercase();
-    let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // A GIF is kept as it is (shrunk, it would be a still) and plays in the
-    // player, its first frame its still: on Windows, where zgx would decode
-    // a large one's frames on the UI thread and WebView2 composites the page
-    // without a copy.
-    if cfg!(windows) && ext == "gif" {
-        let kept = kept_name(dir, &ext);
-        write_kept(&kept, &bytes)?;
-        let path = kept.to_string_lossy().into_owned();
-        let (png, ..) = png_covering(image.pixels(), w, h, screen)?;
-        write_kept(std::path::Path::new(&poster_of(&path)), &png)?;
-        return Ok(KeptWallpaper { poster: Some(poster_of(&path)), path, name, w, h });
-    }
     let mut bytes = bytes;
-    if kept_size(w, h, screen).is_some() {
-        (bytes, w, h) = png_covering(image.pixels(), w, h, screen)?;
-        ext = "png".to_string();
+    if let Some((nw, nh)) = kept_size(w, h, screen) {
+        let full = image::RgbaImage::from_raw(w, h, image.pixels().to_vec()).ok_or("invalid")?;
+        let small = image::imageops::resize(&full, nw, nh, image::imageops::FilterType::CatmullRom);
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, nw, nh);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().and_then(|mut w| w.write_image_data(small.as_raw())).map_err(|_| "failed".to_string())?;
+        }
+        (bytes, w, h, ext) = (png, nw, nh, "png".to_string());
     }
-    let kept = kept_name(dir, &ext);
-    write_kept(&kept, &bytes)?;
-    Ok(KeptWallpaper { path: kept.to_string_lossy().into_owned(), name, w, h, poster: None })
-}
-
-/// A new name in `dir` for a kept file (a new one each time, so nothing
-/// cached under the old one shows).
-fn kept_name(dir: &std::path::Path, ext: &str) -> std::path::PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-    dir.join(format!("new-chat-{stamp:x}-{}.{ext}", std::process::id()))
-}
-
-/// A video kept as `keep_wallpaper` keeps a picture, once a frame of it
-/// decodes: the file as it is (WebView2 plays it), its first frame its still.
-fn keep_video(source: &std::path::Path, len: u64, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
-    if len > WALLPAPER_VIDEO_MAX_BYTES {
-        return Err("invalid".into());
-    }
-    let frame = video_frame(&source.to_string_lossy())?;
-    let (w, h) = (frame.width(), frame.height());
-    std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
-    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("mp4").to_ascii_lowercase();
-    let target = kept_name(dir, &ext);
-    let mut temp = target.as_os_str().to_owned();
-    temp.push(".tmp");
-    if std::fs::copy(source, &temp).and_then(|_| std::fs::rename(&temp, &target)).is_err() {
+    let target = dir.join(format!("new-chat-{stamp:x}-{}.{ext}", std::process::id()));
+    let temp = target.with_extension(format!("{ext}.tmp"));
+    if std::fs::write(&temp, &bytes).and_then(|()| std::fs::rename(&temp, &target)).is_err() {
         let _ = std::fs::remove_file(&temp);
         return Err("failed".into());
     }
-    let path = target.to_string_lossy().into_owned();
-    let (png, ..) = png_covering(frame.pixels(), w, h, screen)?;
-    if let Err(error) = write_kept(std::path::Path::new(&poster_of(&path)), &png) {
-        let _ = std::fs::remove_file(&target);
-        return Err(error);
-    }
     let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(KeptWallpaper { poster: Some(poster_of(&path)), path, name, w, h })
+    Ok(KeptWallpaper { path: target.to_string_lossy().into_owned(), name, w, h })
 }
 
 #[cfg(test)]

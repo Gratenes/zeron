@@ -45,10 +45,6 @@ local shared = {
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
-		-- Each chat's side chats nested under it, a step in, as one group;
-		-- a side chat whose chat isn't listed (archived, or gone) stands
-		-- as a row of its own. Off until asked for.
-		side_chats = ui.persist("shell_sidebar_side_chats", false),
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -391,7 +387,6 @@ end)
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
 	local asked = asks:get()
-	local nest = shared.details.side_chats:get()
 	local only = narrow:get()
 	local just = only_project()
 	local names = devices()
@@ -413,7 +408,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
 	local listed: { [any]: boolean } = {}
-	for _, c in entries do
+	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
 		if group then
 			listed[group] = true
@@ -434,7 +429,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			group.unused = true
 		end
 	end
-	for _, c in entries do
+	for _, c in now.chats do
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
@@ -449,34 +444,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local on_shelf = activity.shelf(c, status)
 		local rank = if act then activity.rank(c, on_shelf) else nil
-		-- Its side chats, nested under it (the narrowed list's own: those in
-		-- a state it shows).
-		local kids: { any }? = nil
-		if nest and not act then
-			local rows: { any } = {}
-			for _, k in (now.children or {})[c.id] or {} do
-				if not is_side(k) then
-					continue
-				end
-				local k_status = ASKED[asked[k.id] or ""] or k.status
-				if only and not only.statuses[k_status or "idle"] then
-					continue
-				end
-				table.insert(rows, kept({
-					id = k.id,
-					title = k.title,
-					status = k_status :: any,
-					time = k.updated,
-					created = k.created,
-					agent = k.agent :: any,
-					device = names[k.device] or locale.s("shell.sidebar.unknown_device"),
-					branch = k.branch,
-				}))
-			end
-			if #rows > 0 then
-				kids = kept_kids(c.id, rows)
-			end
-		end
 		table.insert(group.sessions, kept({
 			id = c.id,
 			title = c.title,
@@ -489,7 +456,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
-			side_chats = kids,
 		}) :: any)
 	end
 	if #loose.sessions > 0 then

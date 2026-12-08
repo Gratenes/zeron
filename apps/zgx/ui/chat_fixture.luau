@@ -710,9 +710,6 @@ local FILES = { "src/chat.rs", "src/main.rs", "ui/screens/chat/composer.luau", "
 local files_stub = files :: any
 files_stub.search = function(target: any, query: string): any
 	note(`search:{target.chat or target.space or "?"}:{query}`)
-	if LISTS_FAIL:peek() then
-		return unreachable()
-	end
 	note(`search_on:{target.device or "here"}`)
 	local found = {}
 	for _, path in FILES do
@@ -727,9 +724,6 @@ local Invocations = require("@app/screens/chat/invocations")
 local invocations_stub = Invocations :: any
 invocations_stub.read = function(harness: string, target: any): any
 	note(`invocations:{harness}:{target.chat or target.space or "?"}`)
-	if LISTS_FAIL:peek() then
-		return unreachable()
-	end
 	return settled({
 		rows = {
 			{ kind = "command", name = "review", label = "/review", detail = "Review the diff · <branch>", link = "[/review](zeron-invoke:7b226b696e64223a22636f6d6d616e64222c226e616d65223a22726576696577227d)" },

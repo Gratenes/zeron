@@ -44,7 +44,7 @@ function M.see_through(): boolean
 end
 
 function M.menus_see_through(): boolean
-	return M.see_through()
+	return M.see_through() and not (menus_blur ~= nil and menus_blur:get() == false)
 end
 
 function M.pick(tint: string, solid: string): () -> string

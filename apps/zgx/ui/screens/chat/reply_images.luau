@@ -1,7 +1,5 @@
 -- The pictures a reply names (`![alt](path)`), as Zeron's transcript draws them (crates/ui/src/reply_images.rs): only a path on the chat's own device, absolute or
 
-local paths = require("@app/screens/chat/picture_paths")
-
 local M = {}
 
 export type Picture = {

@@ -277,9 +277,6 @@ end
 local files_stub = require("@app/screens/files/api") :: any
 files_stub.search = function(target: any, query: string): any
 	note(`search:{target.chat or target.space or "?"}:{query}`)
-	if lists_fail then
-		return settled(false, "unreachable")
-	end
 	note(`search_on:{target.device or "here"}`)
 	local found = {}
 	for _, path in { "src/lib.rs", "README.md" } do
@@ -292,9 +289,6 @@ end
 local invocations_stub = require("@app/screens/chat/invocations") :: any
 invocations_stub.read = function(harness: string, target: any): any
 	note(`invocations:{harness}:{target.chat or target.space or "?"}`)
-	if lists_fail then
-		return settled(false, "unreachable")
-	end
 	return settled(true, { rows = { { kind = "command", name = "review", label = "/review", detail = "Review the diff", link = "[/review](zeron-invoke:review)" } } })
 end
 stub_store.queue = function(id: string, op: any)

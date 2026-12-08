@@ -396,7 +396,7 @@ impl Layout {
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
-                child_row(rows, c, id, parent, known, live(id), at);
+                child_row(rows, c, id, parent, live(id), at);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
                     layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
@@ -450,8 +450,6 @@ impl Layout {
 fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) {
     let status = status_of(rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks), session, at);
     let harness = c["config"]["harness"].as_str();
-    // (As a top-level chat's: a project that isn't known leaves it in none.)
-    let project = c["spaceId"].as_str().filter(|s| known.contains(s));
     let with = RowWith {
         status,
         waiting: None,
@@ -463,7 +461,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         running_subagents: 0,
         side_chats: 0,
         working_side_chats: 0,
-        known_project: project.is_some(),
+        known_project: false,
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
     };
@@ -481,13 +479,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
-        ("kind", opt(c["childKind"].as_str())),
         ("title", Value::from(title)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
-        // Where it stands where it has no parent to stand under (the
-        // sidebar's nesting of side chats): its project and branch.
-        ("project", opt(project)),
-        ("branch", opt(c["branch"].as_str())),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
@@ -1180,7 +1173,7 @@ impl Sessions {
         for id in &dirty {
             let Some(Place::Child(parent)) = layout.place.get(id) else { continue };
             let Some(c) = entry(id, &mut index) else { continue };
-            child_row(&mut rows, c, id, parent, known, live(id), at);
+            child_row(&mut rows, c, id, parent, live(id), at);
             if !parents.contains(parent) {
                 parents.push(parent.clone());
             }
@@ -2091,7 +2084,7 @@ mod tests {
         let s = super::Sessions::default();
         s.set_chats(serde_json::json!([
             { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
-            { "id": "a", "parentChatId": "p", "branch": "side-work", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
+            { "id": "a", "parentChatId": "p", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
               "createdAt": "2026-11-01T10:05:00Z", "lastMessageAt": "2026-11-01T10:06:00Z", "config": { "harness": "codex" },
               "childKind": "subagent" },
             { "id": "b", "parentChatId": "p", "deviceId": "d", "createdAt": "2026-11-01T10:07:00Z" },
@@ -2122,10 +2115,6 @@ mod tests {
         assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
         assert_eq!(kids[1].field("child_kind").map(crate::auth::text).as_deref(), Some("subagent"));
         assert!(kids[0].field("child_kind").is_none_or(|k| matches!(k, zgx_script::Value::Nil)));
-        // The sidebar's nesting reads it as `kind` too, and the branch.
-        assert_eq!(kids[1].field("kind").map(crate::auth::text).as_deref(), Some("subagent"));
-        assert!(matches!(kids[0].field("kind"), None | Some(zgx_script::Value::Nil)));
-        assert_eq!(kids[1].field("branch").map(crate::auth::text).as_deref(), Some("side-work"));
         let p = chat(&v, "p");
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(p.field("working_side_chats").and_then(|n| n.as_f64()), Some(1.));
