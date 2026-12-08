@@ -294,6 +294,8 @@ type Item = {
 	index: number?,
 	last: boolean?,
 	trunk: (() -> number)?,
+	-- A side chat nested under a session: that session's id.
+	under: string?,
 	g: Group?,
 	sec: Section?,
 	n: number?,
@@ -2469,8 +2471,6 @@ return ui.component(function(props: Props): Node
 			chain: { Fold },
 			place: string,
 			trunk: (() -> number)?,
-			-- A side chat nested under a session: that session's id.
-			under: string?,
 			chain_of: ((s: Session) -> { Fold }?)?,
 			tail: boolean?
 		)
@@ -2522,7 +2522,7 @@ return ui.component(function(props: Props): Node
 							past += 1
 						end
 					end
-					local xf = if past > 0 then more_fold(key) else nil
+					local xf = if past > 0 then fold.more(key) else nil
 					local paged = past > 0 and f.present
 					local inside = table.clone(chains[s.id])
 					table.insert(inside, f)

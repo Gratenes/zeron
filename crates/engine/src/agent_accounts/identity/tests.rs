@@ -60,6 +60,14 @@ fn forget_read(accounts: &AgentAccounts) {
 fn sign_in(root: &Path, uuid: &str, access: &str, refresh: &str) {
     write_identity(root, uuid);
     write_secret(root, access, refresh);
+    // A real sign-in's secret is the account's own: it names it, which is
+    // how the engine's ownership check takes it without asking anyone.
+    let config = AgentAccountsConfig::isolated(root);
+    let mut secret: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(config.claude_creds_file()).unwrap()).unwrap();
+    secret["claudeAiOauth"]["accountUuid"] = uuid.into();
+    secret["claudeAiOauth"]["emailAddress"] = format!("{uuid}@example.com").into();
+    std::fs::write(config.claude_creds_file(), secret.to_string()).unwrap();
 }
 
 fn claude_slot(uuid: &str, access: &str, refresh: &str) -> Slot {
@@ -341,7 +349,9 @@ async fn a_restart_under_a_stamp(accounts: &AgentAccounts, root: &Path) {
     let d = claude_slot("d", "at-d", "rt-d");
     accounts.write_slot(&d).unwrap();
     accounts.ensure_login_dir(&d).unwrap();
-    sign_in(root, "d", "at-c2", "rt-c2");
+    // c's login under d's stamp: the secret names nobody.
+    write_identity(root, "d");
+    write_secret(root, "at-c2", "rt-c2");
     for _ in 0..3 {
         accounts.list(false).await.unwrap();
     }

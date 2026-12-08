@@ -4055,6 +4055,22 @@ impl AgentAccounts {
                 return (None, None);
             }
             let mut credentials = credentials.filter(|_| warning.is_none());
+            // (What was read, before the ownership check below drops what it can't
+            // vouch for: the identity settling matches it against the saved
+            // logins without asking anyone.)
+            let raw_credentials = credentials.clone();
+            // The identity file is written by every chat's CLI, not only by a
+            // sign-in: the secret decides whose login this is (see [`identity`]).
+            // What follows (ownership, the saved login) is of that account; the
+            // file's own claim is what the scope checks and the cache go by.
+            let claimed_key = account_key.clone();
+            let oauth = self
+                .settle_claude_identity(oauth, raw_credentials.as_ref())
+                .await;
+            let Some(email) = str_field(&oauth, "emailAddress") else {
+                return (None, None);
+            };
+            let account_key = str_field(&oauth, "accountUuid").unwrap_or_else(|| email.clone());
             if !cached_hit
                 && let Some(ref creds) = credentials
             {
@@ -4075,7 +4091,7 @@ impl AgentAccounts {
                         };
                         let verified_after_scope = reread_scope();
                         let scope_matches =
-                            verified_after_scope == Some((account_key.clone(), org_uuid.clone()));
+                            verified_after_scope == Some((claimed_key.clone(), org_uuid.clone()));
                         if !scope_matches || sample_changed {
                             *lock(&self.inner.claude_credentials) = None;
                             if attempt < 3 {
@@ -4112,7 +4128,7 @@ impl AgentAccounts {
                         org_uuid.as_deref(),
                     );
                     *lock(&self.inner.claude_credentials) = Some(CachedClaudeCredentials {
-                        account_key: account_key.clone(),
+                        account_key: claimed_key.clone(),
                         org_uuid: org_uuid.clone(),
                         read: (credentials.clone(), None),
                         at: Instant::now(),
@@ -4121,15 +4137,6 @@ impl AgentAccounts {
                     *lock(&self.inner.claude_credentials) = None;
                 }
             }
-            // The identity file is written by every chat's CLI, not only by a
-            // sign-in: the secret decides whose login this is (see [`identity`]).
-            let oauth = self
-                .settle_claude_identity(oauth, credentials.as_ref())
-                .await;
-            let Some(email) = str_field(&oauth, "emailAddress") else {
-                return (None, None);
-            };
-            let account_key = str_field(&oauth, "accountUuid").unwrap_or_else(|| email.clone());
             let user_id = cfg.get("userID").cloned();
             let mut claude_config = serde_json::json!({ "oauthAccount": oauth });
             if let (Some(uid), Some(map)) = (user_id, claude_config.as_object_mut())
