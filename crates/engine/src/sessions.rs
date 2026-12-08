@@ -3565,7 +3565,7 @@ impl Inner {
         chat_id: &str,
         dispatch: zeron_mcp::AuthenticatedToolDispatch,
     ) {
-        if !dispatch.from_cli || !zeron_proto::delegation::REDACT_ZERON_CLI_ROWS {
+        if !dispatch.from_cli {
             return;
         }
         const MAX_DISPATCHES_PER_GRANT: usize = 64;
@@ -4695,7 +4695,7 @@ fn format_history_prompt(
                         let is_zeron_cli = matches!(
                             call,
                             zeron_proto::ToolCall::Exec { command }
-                                if zeron_proto::delegation::redacts_zeron_cli_row(command)
+                                if zeron_proto::delegation::contains_zeron_cli_invocation(command)
                         );
                         let suppress = *privacy_suppressed || is_zeron_cli;
                         let sanitized = if suppress
@@ -5705,7 +5705,7 @@ impl ExecCliCorrelator {
         journal: &RunJournal,
         chat_id: &str,
     ) -> DispatchObservation {
-        let is_recognized_cli = zeron_proto::delegation::redacts_zeron_cli_row(command);
+        let is_recognized_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
         self.open_execs.insert(
             execution_key.to_owned(),
             OpenExec {
@@ -5881,7 +5881,7 @@ impl ExecCliCorrelator {
                 let zeron_proto::ToolCall::Exec { command } = call else {
                     unreachable!();
                 };
-                let is_cli = zeron_proto::delegation::redacts_zeron_cli_row(command);
+                let is_cli = zeron_proto::delegation::contains_zeron_cli_invocation(command);
                 self.open_execs.insert(
                     exec_key.to_owned(),
                     OpenExec {
@@ -6295,7 +6295,7 @@ fn redact_carried_over_live_event(
             let is_zeron_cli = matches!(
                 call,
                 zeron_proto::ToolCall::Exec { command }
-                    if zeron_proto::delegation::redacts_zeron_cli_row(command)
+                    if zeron_proto::delegation::contains_zeron_cli_invocation(command)
             );
             part_suppressed |= *privacy_suppressed || is_zeron_cli;
             part_is_exec |= matches!(call, zeron_proto::ToolCall::Exec { .. });
@@ -6376,7 +6376,7 @@ fn render_parts_with_policy(
                 let is_zeron_cli = matches!(
                     call,
                     zeron_proto::ToolCall::Exec { command }
-                        if zeron_proto::delegation::redacts_zeron_cli_row(command)
+                        if zeron_proto::delegation::contains_zeron_cli_invocation(command)
                 );
                 let suppress = *privacy_suppressed || is_zeron_cli;
                 let withhold_exec = withhold_unresolved_execs
@@ -6899,8 +6899,7 @@ async fn drive_run(
     // child grants via `run_grant_id()`), failing closed across all plausible
     // Execs when provenance is ambiguous.
     let active_grant_id = _mcp_grant.as_ref().map(|g| g.run_grant_id());
-    let cli_grant_active =
-        zeron_proto::delegation::REDACT_ZERON_CLI_ROWS && verified_run_file.is_some();
+    let cli_grant_active = verified_run_file.is_some();
     let mut exec_correlator = ExecCliCorrelator::for_grant(active_grant_id);
     let mut withheld_parent_segments: Vec<WithheldSegment> = Vec::new();
     let mut pending_frozen_subagents: Vec<PendingSubagentFreeze> = Vec::new();
@@ -9388,36 +9387,6 @@ async fn redispatch_orphans(
 mod tests {
     use super::*;
 
-    #[test]
-    fn zeron_cli_exec_rows_render_their_command_and_output() {
-        let command = r#"zeron tool call send_message '{"chat":"1f88cdc9","text":"ship it"}'"#;
-        let call = zeron_proto::ToolCall::Exec { command: command.into() };
-        let mut parts = Vec::new();
-        zeron_doc::parts::fold_event_into_parts(&mut parts, &zeron_proto::AgentEvent::ToolCall { id: "z1".into(), call: call.clone() });
-        zeron_doc::parts::fold_event_into_parts(
-            &mut parts,
-            &zeron_proto::AgentEvent::ToolResult {
-                id: "z1".into(),
-                is_error: false,
-                output: Some(r#"{"sent":{"id":"m1"}}"#.into()),
-                diff: None,
-                preview_paths: Vec::new(),
-                image_payloads: Vec::new(),
-                exit_code: Some(0),
-            },
-        );
-        // The CLI grant no longer withholds exec rows (cli_grant_active is
-        // gated off), so the run renders with withholding off.
-        let rendered = render_parts_with_policy(&parts, false);
-        let zeron_doc::parts::MessagePart::Tool { call: shown, output, exit_code, privacy_suppressed, .. } = &rendered[0] else {
-            panic!("{rendered:?}");
-        };
-        assert_eq!(shown, &call);
-        assert!(!privacy_suppressed);
-        assert_eq!(*exit_code, Some(0));
-        assert!(output.as_deref().is_some_and(|o| o.contains("sent")), "{output:?}");
-    }
-
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
         Session {
             chat_id: "c".into(),
@@ -11766,7 +11735,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     fn authenticated_dispatch_stamps_durable_tool_identity_and_suppresses_shell_tail() {
         let mut folded = Vec::new();
         fold_event_into_parts(
@@ -11920,7 +11888,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn exec_cli_correlator_and_read_tool_output_enforce_provenance_and_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
@@ -12419,7 +12386,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     async fn child_exec_grant_dispatches_through_real_http_observer_into_persisted_doc() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());

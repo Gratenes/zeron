@@ -384,7 +384,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             let is_zeron_cli = matches!(
                 call,
                 ToolCall::Exec { command }
-                    if zeron_proto::delegation::redacts_zeron_cli_row(command)
+                    if zeron_proto::delegation::contains_zeron_cli_invocation(command)
             );
             if let Some((existing, suppressed)) = out.iter_mut().rev().find_map(|p| match p {
                 MessagePart::Tool {
@@ -516,7 +516,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     let is_zeron_cli = matches!(
                         call,
                         ToolCall::Exec { command }
-                            if zeron_proto::delegation::redacts_zeron_cli_row(command)
+                            if zeron_proto::delegation::contains_zeron_cli_invocation(command)
                     );
                     let suppress = *privacy_suppressed || is_zeron_cli;
                     if suppress {
@@ -714,11 +714,6 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     }
 
     match call {
-        ToolCall::Exec { command } if !zeron_proto::delegation::REDACT_ZERON_CLI_ROWS => {
-            ToolCall::Exec {
-                command: command.clone(),
-            }
-        }
         ToolCall::Exec { command } => match zeron_proto::delegation::parse_zeron_cli_command(command)
         {
             Some(zeron_proto::delegation::ZeronCliCommand::Direct(inv)) => match inv {
@@ -874,34 +869,6 @@ pub fn join_continuations(entries: Vec<Vec<MessagePart>>) -> Vec<MessagePart> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zeron_cli_commands_are_shown_like_any_other_command() {
-        let command = r#"zeron tool call send_message '{"chat":"1f88cdc9","text":"ship it"}'"#;
-        let call = ToolCall::Exec { command: command.into() };
-        let mut parts = Vec::new();
-        fold_event_into_parts(&mut parts, &AgentEvent::ToolCall { id: "z1".into(), call: call.clone() });
-        fold_event_into_parts(
-            &mut parts,
-            &AgentEvent::ToolResult {
-                id: "z1".into(),
-                is_error: false,
-                output: Some(r#"{"sent":{"id":"m1"}}"#.into()),
-                diff: None,
-                preview_paths: Vec::new(),
-                image_payloads: Vec::new(),
-                exit_code: Some(0),
-            },
-        );
-        assert_eq!(sanitize_tool_call(&call), call);
-        let MessagePart::Tool { call: shown, output, exit_code, privacy_suppressed, .. } = &parts[0] else {
-            panic!("{parts:?}");
-        };
-        assert_eq!(shown, &call);
-        assert!(!privacy_suppressed);
-        assert_eq!(*exit_code, Some(0));
-        assert!(output.as_deref().is_some_and(|o| o.contains("sent")), "{output:?}");
-    }
 
     #[test]
     fn a_review_folds_onto_its_call_and_a_later_one_replaces_it() {
@@ -2084,7 +2051,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fork: REDACT_ZERON_CLI_ROWS is off; asserts upstream zeron CLI row redaction"]
     fn cli_and_compact_bridge_calls_strip_private_args_and_outputs_idempotently() {
         let cli_create = ToolCall::Exec {
             command: r#"zeron tool call create_chat '{"title":"Audit","harness":"codex","prompt":"confidential roadmap details"}'"#.into(),

@@ -568,15 +568,3 @@ markers = [
   ["crates/engine/src/agent_accounts/limit_reply.rs", 'rate_limit_headers_say_which_window_is_full_and_when_it_resets'],
 ]
 rust = [["zeron-engine", "a_retry_skips_a_next_account_whose_stale_numbers_hid_that_it_is_full"], ["zeron-engine", "rate_limit_headers_say_which_window_is_full_and_when_it_resets"], ["zeron-engine", "a_taken_back_pin_runs_and_is_recorded_on_the_same_rotated_account"]]
-
-[[feature]]
-id = "zeron-cli-rows-shown"
-title = "zeron CLI exec rows (`zeron tool call …`, `zeron mcp call …`) show their command and output in the transcript like any command, not `zeron [redacted]`: REDACT_ZERON_CLI_ROWS is off on upstream's current redaction code (7 upstream redaction tests #[ignore]d with a reason; generic secret redaction of output unchanged)"
-owner = "Zeron Management (8a6897a4)"
-branch = "fix/zeron-cli-unredact-v2"
-commits = ["a4b6b82d7"]
-markers = [
-  ["crates/proto/src/delegation.rs", 'pub const REDACT_ZERON_CLI_ROWS: bool = false;'],
-  ["crates/doc/src/parts.rs", 'zeron_cli_commands_are_shown_like_any_other_command'],
-]
-rust = [["zeron-doc", "zeron_cli_commands_are_shown_like_any_other_command"]]
