@@ -1619,3 +1619,76 @@ async fn a_slot_whose_account_merely_stamped_the_identity_file_is_not_the_live_l
     assert!(!accounts.slot_holds_live_login(&george).await);
     assert!(accounts.slot_holds_live_login(&live).await);
 }
+
+/// v72 (Dec 9): Emma's usage entry kept "holds claude2's login" with
+/// ownerChecked c2370fae… (Dec 6) although her slot's credentials had since
+/// changed: she stayed skipped as "Signed out". A verdict is about one login:
+/// it applies only while ownerChecked is the current credentials' hash, and
+/// one that stands is asked again after a while (once retryAt is over).
+#[tokio::test]
+async fn a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The profile endpoint: every token is emma's own.
+    let profile = profile_server("emma").await;
+    let accounts = AgentAccounts::with_endpoints(
+        AgentAccountsConfig::isolated(tmp.path()),
+        ProbeEndpoints {
+            allow_slot_refresh: false,
+            claude_profile: profile,
+            claude_usage: "http://127.0.0.1:9/usage".into(),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let emma = claude_slot("emma", "emma@example.com", "emma-token", now_ms() + 8 * HOUR);
+    let other = claude_slot("george", "george@example.com", "george-token", now_ms() + 8 * HOUR);
+    accounts.write_slot(&emma).unwrap();
+    accounts.write_slot(&other).unwrap();
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    let emma = accounts.read_slot(HarnessId::ClaudeCode, &emma.id).unwrap();
+    let current = credentials_fingerprint(&emma.credentials);
+    let key = usage_key(HarnessId::ClaudeCode, "emma");
+    let dec6 = now_ms() - 3 * 24 * HOUR;
+    let verdict = |credentials: &str, retry_at: Option<i64>| UsageEntry {
+        error: Some(ProbeError::RateLimited { retry_after_secs: Some(3600) }),
+        retry_at,
+        checked_at: dec6,
+        foreign: Some(super::super::ForeignLogin {
+            credentials: credentials.into(),
+            email: "claude2@example.com".into(),
+            checked_at: dec6,
+        }),
+        owner_checked: Some(credentials.into()),
+        ..Default::default()
+    };
+    let skipped = |accounts: &AgentAccounts| {
+        let state = lock(&accounts.inner.rotation);
+        !accounts
+            .rotation_candidates(HarnessId::ClaudeCode, &state, &[], None)
+            .iter()
+            .find(|(slot, _)| slot.id == emma.id)
+            .unwrap()
+            .1
+            .usable
+    };
+
+    // 1. A verdict of a login the slot no longer holds says nothing.
+    lock(&accounts.inner.usage).insert(key.clone(), verdict("c2370faecd43a124", Some(dec6)));
+    assert!(!skipped(&accounts), "new credentials: never judged, not quarantined");
+    let row = accounts.list(false).await.unwrap().accounts.into_iter().find(|a| a.id == emma.id).unwrap();
+    assert!(!row.usage_error.as_deref().is_some_and(|e| e.contains("Holds")), "{:?}", row.usage_error);
+
+    // 2. A verdict of this very login, its backoff over: asked again, and
+    //    the owner (emma) clears it.
+    lock(&accounts.inner.usage).insert(key.clone(), verdict(&current, Some(dec6)));
+    assert!(skipped(&accounts));
+    accounts.list(true).await.unwrap();
+    assert!(lock(&accounts.inner.usage)[&key].foreign.is_none(), "checked again: emma's own");
+    assert!(!skipped(&accounts));
+
+    // 3. Its backoff not over yet: left as it is until then.
+    lock(&accounts.inner.usage).insert(key.clone(), verdict(&current, Some(now_ms() + HOUR)));
+    accounts.list(true).await.unwrap();
+    assert!(lock(&accounts.inner.usage)[&key].foreign.is_some(), "retryAt is honoured");
+    assert!(skipped(&accounts));
+}

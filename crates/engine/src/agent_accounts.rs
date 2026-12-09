@@ -648,7 +648,15 @@ struct ForeignLogin {
     credentials: String,
     /// Whose they are.
     email: String,
+    /// When the verdict was last made or re-checked (epoch ms; 0: before
+    /// this was recorded, so due at once).
+    #[serde(default)]
+    checked_at: i64,
 }
+
+/// How long a "holds another account's login" verdict stands before the
+/// owner is asked again (it may have been a guess, or wrong).
+const FOREIGN_RECHECK: Duration = Duration::from_secs(60 * 60);
 
 /// Whether `entry`'s error predates a newer save of `slot` (a sign-in): an
 /// old probe's verdict says nothing about the login saved since.
@@ -659,14 +667,35 @@ fn error_outlived_by_save(entry: &UsageEntry, slot: &Slot) -> bool {
 /// Whose login `slot` holds when it isn't its own account's (`None`: its
 /// own, or not known otherwise).
 fn foreign_login<'a>(entry: &'a UsageEntry, slot: &Slot) -> Option<&'a str> {
+    // A verdict is about one login: it stands only while the slot holds the
+    // very credentials it was made of (and last checked against). New
+    // credentials are a login nobody has judged yet.
+    let current = credentials_fingerprint(&slot.credentials);
+    if entry.owner_checked.as_deref() != Some(current.as_str()) {
+        return None;
+    }
     entry
         .foreign
         .as_ref()
-        .filter(|f| f.credentials == credentials_fingerprint(&slot.credentials))
+        .filter(|f| f.credentials == current)
         .map(|f| f.email.as_str())
 }
 
 impl UsageEntry {
+    /// Whether the owner of the login with fingerprint `credentials` is to be
+    /// asked: a login not yet checked, or a "holds another account's login"
+    /// verdict that has stood its while (once its backoff, `retry_at`, is
+    /// over), so a wrong one doesn't stand for good.
+    fn owner_check_due(&self, credentials: &str, now: i64) -> bool {
+        if self.owner_checked.as_deref() != Some(credentials) {
+            return true;
+        }
+        self.foreign.as_ref().is_some_and(|f| {
+            now - f.checked_at >= FOREIGN_RECHECK.as_millis() as i64
+                && self.retry_at.is_none_or(|at| now >= at)
+        })
+    }
+
     fn probe_due(&self, credentials: &str, now: i64) -> bool {
         self.probe_due_after(credentials, now, FORCED_MIN_INTERVAL)
     }
@@ -5204,8 +5233,7 @@ impl AgentAccounts {
                 // Whose login it is: asked of the profile endpoint, which the
                 // usage endpoint's rate limit doesn't hold back.
                 if harness == HarnessId::ClaudeCode
-                    && usage.get(&key).and_then(|e| e.owner_checked.as_deref())
-                        != Some(credentials.as_str())
+                    && usage.get(&key).is_none_or(|e| e.owner_check_due(&credentials, now))
                     && let Some(access) = logins::oauth(&slot.credentials)
                         .and_then(|o| str_field(o, "accessToken"))
                     && logins::expires_at(&slot.credentials).is_none_or(|at| at > now)
@@ -5299,12 +5327,27 @@ impl AgentAccounts {
         // Asked once per login, answered or not (a token changes at least
         // with every refresh, so an unanswered one is asked again then).
         for (key, credentials, answer) in owners {
-            let entry = usage.entry(key).or_default();
-            if let Some((foreign, email)) = answer {
-                if foreign {
-                    tracing::warn!(owner = %email, "a saved Claude login belongs to another account; not rotating onto it");
+            let entry = usage.entry(key.clone()).or_default();
+            match answer {
+                Some((foreign, email)) => {
+                    if foreign {
+                        tracing::warn!(owner = %email, "a saved Claude login belongs to another account; not rotating onto it");
+                    } else if entry.foreign.is_some() {
+                        tracing::info!(slot = %key, "a saved Claude login checked again is its own account's; no longer quarantined");
+                    }
+                    entry.foreign = foreign.then(|| ForeignLogin {
+                        credentials: credentials.clone(),
+                        email,
+                        checked_at: now,
+                    });
                 }
-                entry.foreign = foreign.then(|| ForeignLogin { credentials: credentials.clone(), email });
+                // No answer: a standing verdict of this login is asked again
+                // after another while, not on every look.
+                None => {
+                    if let Some(f) = entry.foreign.as_mut().filter(|f| f.credentials == credentials) {
+                        f.checked_at = now;
+                    }
+                }
             }
             entry.owner_checked = Some(credentials);
         }

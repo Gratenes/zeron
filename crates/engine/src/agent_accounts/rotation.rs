@@ -1181,6 +1181,7 @@ impl AgentAccounts {
         entry.foreign = Some(super::ForeignLogin {
             credentials: credentials.clone(),
             email,
+            checked_at: now_ms(),
         });
         entry.owner_checked = Some(credentials);
         self.persist_usage(&usage);
