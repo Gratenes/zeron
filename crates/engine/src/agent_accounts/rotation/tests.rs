@@ -1569,3 +1569,53 @@ async fn no_retry_when_every_other_account_turns_out_full() {
     );
     assert!(accounts.limited_view(HarnessId::ClaudeCode, &ids[1]).is_some());
 }
+
+/// v70 (Dec 9, 01:37): claude2 is the live login; a chat on george's own
+/// login folder has stamped george into the identity file. The 0.3.27 merge
+/// took that stamp for proof that george's slot IS the live login, so
+/// george (and, the same way, chance and emma) was quarantined as "holding
+/// claude2's login" although each held its own. A stamp proves nothing.
+#[tokio::test]
+async fn a_slot_whose_account_merely_stamped_the_identity_file_is_not_the_live_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let env = AccountsRunEnvironment(accounts.clone());
+    make_claude_live(tmp.path(), "claude2", "live-token");
+    let config = AgentAccountsConfig::isolated(tmp.path());
+    let identity = |uuid: &str| {
+        serde_json::json!({ "oauthAccount": { "accountUuid": uuid, "emailAddress": format!("{uuid}@example.com") } })
+            .to_string()
+    };
+    write(&config.claude_config_file, &identity("claude2"));
+    let live = claude_slot("claude2", "claude2@example.com", "live-token", now_ms() + 8 * HOUR);
+    let george = claude_slot("george", "george@example.com", "george-token", now_ms() + 8 * HOUR);
+    let emma = claude_slot("emma", "emma@example.com", "emma-token", now_ms() + 8 * HOUR);
+    for slot in [&live, &george, &emma] {
+        accounts.write_slot(slot).unwrap();
+    }
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    accounts.list(false).await.unwrap();
+
+    // A chat on george's folder stamps george's identity over the live one.
+    write(&config.claude_config_file, &identity("george"));
+    lock(&accounts.inner.rotation).set_assignment(
+        "8a6897a4",
+        HarnessId::ClaudeCode,
+        None,
+        ChatAssignment::new(george.id.clone(), now_ms()),
+    );
+
+    assert!(accounts.claude_slot_is_not_live(&george).await, "george's own login is not the live one");
+    assert_eq!(
+        env.credential(HarnessId::ClaudeCode, Some("8a6897a4")).await,
+        Some(format!("login:{}", george.id))
+    );
+    assert_eq!(claude_token(&env, "8a6897a4").await.as_deref(), Some("george-token"));
+    let entry = lock(&accounts.inner.usage)
+        .get(&usage_key(HarnessId::ClaudeCode, "george"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(entry.foreign.is_none(), "never quarantined as the live login");
+    assert!(!accounts.slot_holds_live_login(&george).await);
+    assert!(accounts.slot_holds_live_login(&live).await);
+}

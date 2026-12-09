@@ -1326,7 +1326,15 @@ impl AgentAccounts {
                             if let Some(live_slot) = live_slot.as_deref()
                                 && slot.id != live_slot
                             {
-                                self.quarantine_as_live(&slot, live_slot);
+                                // Quarantined only on proof (the live login's
+                                // very token); a judgement of "live" alone
+                                // (an identity file a chat stamped) is not.
+                                if self.slot_holds_live_login(&slot).await {
+                                    self.quarantine_as_live(&slot, live_slot);
+                                } else {
+                                    tracing::warn!(slot = %slot.id,
+                                        "a saved Claude login read as the live one without holding its token; not quarantining it");
+                                }
                                 if live_full {
                                     exclude.push(slot.id.clone());
                                     continue;
