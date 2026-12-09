@@ -573,3 +573,16 @@ markers = [
   ["crates/engine/src/agent_accounts.rs", 'slot_holds_live_login'],
 ]
 rust = [["zeron-engine", "a_slot_whose_account_merely_stamped_the_identity_file_is_not_the_live_login"]]
+
+[[feature]]
+id = "claude-foreign-verdict-recheck"
+title = "Claude logins: a 'holds another account's login' verdict applies only while ownerChecked is the slot's current credentials hash, and a standing verdict is asked of the profile endpoint again hourly once retryAt is over"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-foreign-verdict-recheck"
+commits = ["9e9019f1a"]
+markers = [
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_again'],
+  ["crates/engine/src/agent_accounts.rs", 'fn owner_check_due'],
+]
+rust = [["zeron-engine", "a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_again"]]
+
