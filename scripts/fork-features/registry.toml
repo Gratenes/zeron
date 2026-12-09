@@ -561,3 +561,15 @@ markers = [
   ["crates/engine/src/agent_accounts/limit_reply.rs", 'rate_limit_headers_say_which_window_is_full_and_when_it_resets'],
 ]
 rust = [["zeron-engine", "a_retry_skips_a_next_account_whose_stale_numbers_hid_that_it_is_full"], ["zeron-engine", "rate_limit_headers_say_which_window_is_full_and_when_it_resets"], ["zeron-engine", "a_taken_back_pin_runs_and_is_recorded_on_the_same_rotated_account"]]
+
+[[feature]]
+id = "claude-quarantine-needs-proof"
+title = "Claude logins: a stamp never makes a saved login the live one (the live check goes by the secret, not the identity file's claim), and a slot is quarantined as the live login under another name only on proof (it holds the live refresh token)"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-quarantine-needs-proof"
+commits = ["13bc20a81"]
+markers = [
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'a_slot_whose_account_merely_stamped_the_identity_file_is_not_the_live_login'],
+  ["crates/engine/src/agent_accounts.rs", 'slot_holds_live_login'],
+]
+rust = [["zeron-engine", "a_slot_whose_account_merely_stamped_the_identity_file_is_not_the_live_login"]]
