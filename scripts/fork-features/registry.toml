@@ -470,13 +470,14 @@ rust = [["zeron-mcp", "phone"]]
 
 [[feature]]
 id = "zgx-load-budget"
-title = "zgx: a window's scripts get a 5 s load budget, not zgx's 500 ms (blank window on slower laptops, zeronsh/zeron#1472; upstream has it since #1655 as script_limits, our test stays)"
+title = "zgx: a window's scripts get a 5 s load budget, not zgx's 500 ms (blank window on slower laptops, zeronsh/zeron#1472; upstream has it since #1655, now as script_limits at 30 s from #1705; our test asserts the floor)"
 owner = "Zeron Management (8a6897a4)"
 branch = "zgx-load-budget"
-commits = ["c71c2fdde"]
+commits = []
 markers = [
   ["apps/zgx/src/main.rs", 'const LOAD_BUDGET'],
   ["apps/zgx/src/main.rs", 'limits\(script_limits\(\)\)'],
+  ["apps/zgx/src/main.rs", 'load: LOAD_BUDGET'],
 ]
 rust = [["zeron-zgx", "a_window_s_load_budget_is_five_seconds"]]
 
