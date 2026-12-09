@@ -5869,10 +5869,12 @@ impl AgentAccounts {
             let key = str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))?;
             Some((key, str_field(oauth, "organizationUuid")))
         });
+        // The identity file's claim alone never makes `slot` the live login:
+        // every chat's CLI stamps its own account there (see [`identity`]),
+        // so a chat running on this very slot would make it read as live,
+        // and the slot would be taken for the live login under another
+        // name. Whose the live login is comes from the secret below.
         let claimed: Option<String> = live_scope.as_ref().map(|(key, _)| key.clone());
-        if live_scope.as_ref().map(|(k, _)| k.as_str()) == Some(slot.account_key.as_str()) {
-            return false;
-        }
         let (live, warning) = match live_scope.as_ref() {
             Some((key, org)) => {
                 let (_, creds, warning, _) =
@@ -5905,6 +5907,21 @@ impl AgentAccounts {
         live.as_ref()
             .and_then(refresh)
             .is_none_or(|live| Some(live) != refresh(&slot.credentials))
+    }
+
+    /// Whether `slot` holds the live Claude login's very token pair (the same
+    /// refresh token): the only proof that a slot saved under one account is
+    /// the live login under another's name.
+    pub(super) async fn slot_holds_live_login(&self, slot: &Slot) -> bool {
+        let (live, _, _) = self.read_claude_credentials_once().await;
+        let refresh = |creds: &serde_json::Value| {
+            creds
+                .get("claudeAiOauth")
+                .and_then(|oauth| str_field(oauth, "refreshToken"))
+        };
+        live.as_ref()
+            .and_then(refresh)
+            .is_some_and(|live| Some(live) == refresh(&slot.credentials))
     }
 
     async fn refresh_claude_slot(&self, slot: &Slot) -> Result<Option<String>, ProbeError> {
