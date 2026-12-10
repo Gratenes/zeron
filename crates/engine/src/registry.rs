@@ -157,6 +157,13 @@ pub trait RunEnvironment: Send + Sync {
         false
     }
 
+    /// When a chat a limit stopped (its run started with `credential`) can
+    /// run again: the earliest time an account it may run on has room
+    /// (epoch ms). `None`: not known here.
+    async fn limit_lifts_at(&self, _harness: HarnessId, _chat_id: &str, _credential: &str) -> Option<i64> {
+        None
+    }
+
     /// A run of `harness` that started with `credential` reported the
     /// subscription's usage (see [`zeron_proto::AgentEvent::PlanUsage`]).
     async fn record_usage(
@@ -395,6 +402,18 @@ impl HarnessRegistry {
     /// Tell every provider a run that started with `credential` was stopped
     /// by a limit reply. `true` when one of them has another account for the
     /// chat now (see [`RunEnvironment::run_limited`]).
+    /// The earliest time any provider says a chat a limit stopped can run
+    /// again (see [`RunEnvironment::limit_lifts_at`]).
+    pub async fn limit_lifts_at(&self, harness: HarnessId, chat_id: &str, credential: &str) -> Option<i64> {
+        let mut earliest: Option<i64> = None;
+        for environment in self.environments() {
+            if let Some(at) = environment.limit_lifts_at(harness, chat_id, credential).await {
+                earliest = Some(earliest.map_or(at, |e: i64| e.min(at)));
+            }
+        }
+        earliest
+    }
+
     pub async fn run_limited(&self, harness: HarnessId, chat_id: &str, credential: &str, message: &str) -> bool {
         let mut moved = false;
         for environment in self.environments() {

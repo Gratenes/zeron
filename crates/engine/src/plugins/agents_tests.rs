@@ -27,6 +27,7 @@ pub(crate) fn account(id: &str, active: bool, used: f32) -> AgentAccount {
         usage_error: None,
         needs_signin: false,
         codex_reset_credits: None,
+        usage_credits: None,
         display_name: Some(format!("Person {id}")),
         organization: None,
         auth_kind: None,
