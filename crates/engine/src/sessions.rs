@@ -8047,6 +8047,17 @@ async fn drive_run(
                 return;
             }
         }
+        // A turn that completed with no limit reply: the account it ran on
+        // has room, whatever its usage numbers said.
+        if let AgentEvent::Done {
+            status: DoneStatus::Completed,
+            ..
+        } = &event
+            && saw_limit_error.is_none()
+            && let Some(credential) = inner.run_credential(&chat_id)
+        {
+            inner.registry.run_succeeded(harness_id, &credential).await;
+        }
         if matches!(event, AgentEvent::Done { .. }) {
             saw_limit_error = None;
         }
@@ -9954,6 +9965,8 @@ mod tests {
     struct LimitEnvironment {
         room_elsewhere: bool,
         told: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+        /// What `run_succeeded` was told (a completed turn's credential).
+        succeeded: Arc<std::sync::Mutex<Vec<String>>>,
     }
     #[async_trait::async_trait]
     impl crate::registry::RunEnvironment for LimitEnvironment {
@@ -9975,6 +9988,9 @@ mod tests {
                 .push((chat_id.into(), credential.into(), message.into()));
             self.room_elsewhere
         }
+        async fn run_succeeded(&self, _harness: HarnessId, credential: &str) {
+            self.succeeded.lock().unwrap().push(credential.into());
+        }
     }
 
     /// Dispatches a run its account's limit reply stops; how many runs it
@@ -9988,14 +10004,19 @@ mod tests {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let succeeded = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (seen, seen_told) = (runs.clone(), told.clone());
         runtime.block_on({
-            let (runs, prompts, told) = (runs.clone(), prompts.clone(), told.clone());
+            let (runs, prompts, told, succeeded) = (runs.clone(), prompts.clone(), told.clone(), succeeded.clone());
             async move {
                 let temp = tempfile::tempdir().unwrap();
                 let registry = crate::HarnessRegistry::new();
                 registry.register(Arc::new(LimitFixture { runs, prompts }));
-                registry.set_run_environment(Arc::new(LimitEnvironment { room_elsewhere, told }));
+                registry.set_run_environment(Arc::new(LimitEnvironment {
+                    room_elsewhere,
+                    told,
+                    succeeded: succeeded.clone(),
+                }));
                 let core = crate::EngineCore::assemble_with_profile(
                     crate::EngineProfile::local(temp.path()).unwrap(),
                     Arc::new(registry),
@@ -10027,7 +10048,14 @@ mod tests {
         let runs = runs.load(std::sync::atomic::Ordering::SeqCst);
         let told = told.lock().unwrap().clone();
         let prompts = prompts.lock().unwrap().clone();
+        let succeeded = succeeded.lock().unwrap().clone();
+        SUCCEEDED.with(|s| *s.borrow_mut() = succeeded);
         (runs, told, prompts)
+    }
+
+    thread_local! {
+        /// What `run_succeeded` was told in this thread's last `limited_run`.
+        static SUCCEEDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     #[test]
@@ -10039,6 +10067,11 @@ mod tests {
             "the account it ran on is told of the limit, in the provider's words"
         );
         assert_eq!(runs, 2, "the blocked turn is retried once, on the new account");
+        assert_eq!(
+            SUCCEEDED.with(|s| s.borrow().clone()),
+            vec!["login:emma".to_string()],
+            "the retried turn completed: its account has room; the limited one wasn't told so"
+        );
         // The turn already showed the limit error: the resumed session is
         // told to carry on, as after a refused login.
         assert_eq!(prompts[1], LIMIT_RELAUNCH_PROMPT);
@@ -10049,6 +10082,7 @@ mod tests {
         let (runs, told, _) = limited_run(false);
         assert_eq!(told.len(), 1);
         assert_eq!(runs, 1);
+        assert!(SUCCEEDED.with(|s| s.borrow().is_empty()), "a turn a limit stopped is no success");
     }
 
     #[test]

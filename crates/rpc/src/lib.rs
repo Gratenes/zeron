@@ -210,6 +210,10 @@ pub mod methods {
     pub const PIN_CHAT_ACCOUNT: &str = "PinChatAccount";
     /// `{chatId, harness}` → `ChatAccountPin`: the account a chat is pinned to.
     pub const GET_CHAT_ACCOUNT_PIN: &str = "GetChatAccountPin";
+    /// `{harness, accountId}` → `{cleared}`: forget the usage limit a provider
+    /// reply recorded for that account (a reset made on claude.ai), so
+    /// rotation may pick it again at once. Per device.
+    pub const CLEAR_ACCOUNT_LIMIT: &str = "ClearAccountLimit";
     pub const FORGET_AGENT_ACCOUNT: &str = "ForgetAgentAccount";
     /// `{harness, enabled}`: turn account rotation (new chats spread across
     /// the harness's saved accounts) on or off for this device. Answers the

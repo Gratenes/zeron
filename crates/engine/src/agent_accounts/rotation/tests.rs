@@ -1692,3 +1692,118 @@ async fn a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_ag
     assert!(lock(&accounts.inner.usage)[&key].foreign.is_some(), "retryAt is honoured");
     assert!(skipped(&accounts));
 }
+
+// ── a dead live login ───────────────────────────────────────────────────────
+
+/// claude2 live, george and emma saved; rotation on; george and emma full.
+fn dead_live_device(root: &Path) -> (AgentAccounts, Slot, Slot, Slot) {
+    let accounts = accounts_at(root);
+    make_claude_live(root, "claude2", "live-token");
+    let live = claude_slot("claude2", "claude2@example.com", "live-token", now_ms() + 8 * HOUR);
+    let george = claude_slot("george", "george@example.com", "george-token", now_ms() + 8 * HOUR);
+    let emma = claude_slot("emma", "emma@example.com", "emma-token", now_ms() + 8 * HOUR);
+    for slot in [&live, &george, &emma] {
+        accounts.write_slot(slot).unwrap();
+    }
+    let soon = chrono::Utc::now() + chrono::Duration::hours(1);
+    let later = chrono::Utc::now() + chrono::Duration::hours(3);
+    accounts.report_limit_window(HarnessId::ClaudeCode, &george.id, Some(soon), Some("Session"));
+    accounts.report_limit_window(HarnessId::ClaudeCode, &emma.id, Some(later), Some("Session"));
+    (accounts, live, george, emma)
+}
+
+/// Threadripper, Dec 10 06:06: every rotation account was full, so chats
+/// fell back to the live login, which was chance's dead one (its token
+/// refused since 04:59): each run refused, its relaunch refused again. A
+/// dead live login is never the fallback: the signed-in account that frees
+/// up soonest takes the chat.
+#[tokio::test]
+async fn every_account_full_never_falls_back_to_a_dead_live_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, live, george, _) = dead_live_device(tmp.path());
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    let env = AccountsRunEnvironment(accounts.clone());
+
+    // A healthy live login is still the fallback, as before.
+    assert_eq!(claude_token(&env, "c1").await, None, "on the live login");
+    let credential = env.credential(HarnessId::ClaudeCode, Some("c1")).await.unwrap();
+    assert!(credential == LIVE || credential.ends_with(":live"), "{credential}");
+
+    // A run on it is refused: it is dead now.
+    accounts.note_live_refused(HarnessId::ClaudeCode, LIVE).await;
+    assert!(accounts.login_dead(HarnessId::ClaudeCode, &live.id));
+    assert_eq!(
+        claude_token(&env, "c1").await.as_deref(),
+        Some("george-token"),
+        "george resets first (1 h, emma 3 h)"
+    );
+    assert_eq!(
+        env.credential(HarnessId::ClaudeCode, Some("c1")).await,
+        Some(format!("login:{}", george.id))
+    );
+
+    // A new live login (signed in again, saved) makes it the fallback again.
+    let mut again = live.clone();
+    again.credentials["claudeAiOauth"]["refreshToken"] = "rt-new".into();
+    accounts.write_slot(&again).unwrap();
+    assert!(!accounts.login_dead(HarnessId::ClaudeCode, &live.id));
+}
+
+#[tokio::test]
+async fn a_cleared_limit_is_picked_again_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, _, george, _) = dead_live_device(tmp.path());
+    assert!(accounts.limited_view(HarnessId::ClaudeCode, &george.id).is_some());
+    assert!(accounts.clear_account_limit(HarnessId::ClaudeCode, &george.id));
+    assert_eq!(accounts.limited_view(HarnessId::ClaudeCode, &george.id), None);
+    assert!(!accounts.clear_account_limit(HarnessId::ClaudeCode, &george.id), "once");
+}
+
+/// After a reset the usage endpoint kept saying 100% while real prompts
+/// went through: a real reply that there is room beats the probe numbers
+/// (and a limit recorded before), as a limit reply beats them the other way.
+#[tokio::test]
+async fn a_real_reply_with_room_beats_stale_full_usage_numbers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let accounts = accounts_at(tmp.path());
+    let env = AccountsRunEnvironment(accounts.clone());
+    let ids = claude_accounts(&accounts, 2);
+    let slots = accounts.read_slots(HarnessId::ClaudeCode);
+    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    // acct-0 reads full (stale), and a limit was recorded on it.
+    probed(&accounts, &slots[0], 1.0, 0.4);
+    accounts.report_limit_window(
+        HarnessId::ClaudeCode,
+        &ids[0],
+        Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+        Some("Session"),
+    );
+    assert_eq!(claude_token(&env, "c1").await.as_deref(), Some("token-1"));
+
+    // A turn completed on it: it has room, both marks go.
+    accounts
+        .note_run_succeeded(HarnessId::ClaudeCode, &format!("login:{}", ids[0]))
+        .await;
+    assert_eq!(accounts.limited_view(HarnessId::ClaudeCode, &ids[0]), None);
+    let state = lock(&accounts.inner.rotation).clone();
+    let candidate = accounts
+        .rotation_candidates(HarnessId::ClaudeCode, &state, &[], None)
+        .into_iter()
+        .find(|(slot, _)| slot.id == ids[0])
+        .unwrap()
+        .1;
+    assert!(!candidate.exhausted(), "the stale 100% no longer counts");
+    // (A newer probe saying full counts again.)
+    lock(&accounts.inner.usage)
+        .get_mut(&usage_key(HarnessId::ClaudeCode, &slots[0].account_key))
+        .unwrap()
+        .fetched_at = Some(now_ms() + 1_000);
+    let state = lock(&accounts.inner.rotation).clone();
+    assert!(accounts
+        .rotation_candidates(HarnessId::ClaudeCode, &state, &[], None)
+        .into_iter()
+        .find(|(slot, _)| slot.id == ids[0])
+        .unwrap()
+        .1
+        .exhausted());
+}

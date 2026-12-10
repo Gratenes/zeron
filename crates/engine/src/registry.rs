@@ -148,6 +148,10 @@ pub trait RunEnvironment: Send + Sync {
     /// the next run of a chat pinned there doesn't start on it.
     async fn run_refused(&self, _harness: HarnessId, _credential: &str) {}
 
+    /// A turn of a run that started with `credential` completed without a
+    /// limit reply: the account it ran on has room.
+    async fn run_succeeded(&self, _harness: HarnessId, _credential: &str) {}
+
     /// A run of `harness` that started with `credential` was stopped by the
     /// provider's limit reply (`message`, its words): the account it ran on
     /// counts as full until the reset the reply names, whatever its usage
@@ -386,6 +390,14 @@ impl HarnessRegistry {
 
     /// Tell every provider a run that started with `credential` was refused
     /// its login (the account it belongs to records it).
+    /// Tell every provider a turn of a run that started with `credential`
+    /// completed (the account it ran on has room).
+    pub async fn run_succeeded(&self, harness: HarnessId, credential: &str) {
+        for environment in self.environments() {
+            environment.run_succeeded(harness, credential).await;
+        }
+    }
+
     pub async fn run_refused(&self, harness: HarnessId, credential: &str) {
         for environment in self.environments() {
             environment.run_refused(harness, credential).await;

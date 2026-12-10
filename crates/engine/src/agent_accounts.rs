@@ -638,6 +638,12 @@ struct UsageEntry {
     /// or a mismatch alike), so each login is checked once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_checked: Option<String>,
+    /// When a real reply last said the account has room (a turn that
+    /// completed on it, rate-limit headers saying `allowed`). A probe reading
+    /// older than that is not taken for a limit: the real reply beats the
+    /// usage numbers, both ways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed_at: Option<i64>,
 }
 
 /// A slot holding another account's login (see [`UsageEntry::foreign`]).
@@ -5396,6 +5402,33 @@ impl AgentAccounts {
         self.note_signin_failure(harness, &slot, ProbeError::Unauthorized { status: 400 });
     }
 
+    /// A run on the live Claude login (`credential` `live`, or a rotation's
+    /// `rotation:{slot}:live`) was refused its login: the live account is
+    /// recorded as refused, so a chat isn't sent back to a dead live login
+    /// while another account can take it (see `rotation_run`). A new live
+    /// login (a sign-in, the CLI's refresh saved) clears it.
+    pub(crate) async fn note_live_refused(&self, harness: HarnessId, credential: &str) {
+        if harness != HarnessId::ClaudeCode {
+            return;
+        }
+        let slot_id = if credential == rotation::LIVE {
+            self.live_account_key(harness, None)
+                .await
+                .map(|key| slot_id_for(harness, &key))
+        } else if let Some(rest) = credential.strip_prefix("rotation:")
+            && rest.ends_with(":live")
+        {
+            rest.split(':').next().map(str::to_owned)
+        } else {
+            None
+        };
+        let Some(slot) = slot_id.and_then(|id| self.read_slot(harness, &id)) else {
+            return;
+        };
+        tracing::warn!(slot = %slot.id, "a run on the live Claude login was refused it; recording the live login as refused");
+        self.mark_rejected(&slot, ProbeError::Unauthorized { status: 401 });
+    }
+
     /// A run that started with `credential` was stopped by the provider's
     /// limit reply (`message`): the account it ran on counts as full for the
     /// window the reply names until the reset it names (or, when it names
@@ -5511,7 +5544,7 @@ impl AgentAccounts {
             };
             if harness == HarnessId::ClaudeCode
                 && let Some(access) = access
-                && let Some(full) = self.claude_full_now(&access).await
+                && let Some(full) = self.claude_full_now(harness, &account, &access).await
             {
                 tracing::warn!(chat = %chat_id, account = %account, window = ?full.window, resets_at = ?full.resets_at,
                     "the next account is full too (its usage numbers were stale); trying the one after");
@@ -5533,7 +5566,12 @@ impl AgentAccounts {
     /// request that carries them): `Some` with the window and reset when the
     /// provider says it is full. `None` when it has room, or nothing could be
     /// told (no answer): the move goes ahead as it would have.
-    pub(crate) async fn claude_full_now(&self, access: &str) -> Option<limit_reply::LimitReply> {
+    pub(crate) async fn claude_full_now(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+        access: &str,
+    ) -> Option<limit_reply::LimitReply> {
         let body = serde_json::json!({
             "model": "claude-haiku-5-5",
             "max_tokens": 1,
@@ -5552,7 +5590,48 @@ impl AgentAccounts {
             .send()
             .await
             .ok()?;
+        if limit_reply::allowed(reply.headers()) {
+            self.note_room(harness, account_id);
+            return None;
+        }
         limit_reply::from_headers(reply.headers(), chrono::Utc::now())
+    }
+
+    /// A real reply said `account_id` has room now: its recorded limit (if
+    /// any) goes, and its probe readings from before now no longer count as
+    /// a limit.
+    pub(crate) fn note_room(&self, harness: HarnessId, account_id: &str) {
+        self.clear_account_limit(harness, account_id);
+        let Some(slot) = self.read_slot(harness, account_id) else {
+            return;
+        };
+        let now = now_ms();
+        let mut usage = lock(&self.inner.usage);
+        let entry = usage.entry(usage_key(harness, &slot.account_key)).or_default();
+        // (Kept on disk at most once a few minutes: every completed turn says it.)
+        let stale = entry.allowed_at.is_none_or(|at| now - at >= 5 * 60_000);
+        entry.allowed_at = Some(now);
+        if stale {
+            self.persist_usage(&usage);
+        }
+    }
+
+    /// A turn of a run that started with `credential` completed: the account
+    /// it ran on has room (see [`Self::note_room`]).
+    pub(crate) async fn note_run_succeeded(&self, harness: HarnessId, credential: &str) {
+        let slot_id = if credential == rotation::LIVE {
+            self.live_account_key(harness, None)
+                .await
+                .map(|key| slot_id_for(harness, &key))
+        } else {
+            credential
+                .strip_prefix("login:")
+                .or_else(|| credential.strip_prefix("rotation:").and_then(|r| r.split(':').next()))
+                .map(str::to_owned)
+        };
+        if let Some(id) = slot_id {
+            self.note_room(harness, &id);
+        }
     }
 
     /// A run (not a probe) found `slot`'s login refused: record it where the

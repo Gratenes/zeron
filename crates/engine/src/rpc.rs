@@ -2922,6 +2922,7 @@ fn forwardable(method: &str) -> bool {
             | methods::ACTIVATE_AGENT_ACCOUNT
             | methods::PIN_CHAT_ACCOUNT
             | methods::GET_CHAT_ACCOUNT_PIN
+            | methods::CLEAR_ACCOUNT_LIMIT
             | methods::FORGET_AGENT_ACCOUNT
             | methods::SET_AGENT_ACCOUNT_ROTATION
             | methods::RENAME_AGENT_ACCOUNT
@@ -6138,6 +6139,11 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&pin)
             }
+            methods::CLEAR_ACCOUNT_LIMIT => {
+                let p: AgentAccountParams = parse_params(params)?;
+                let cleared = self.agent_accounts.clear_account_limit(p.harness, &p.account_id);
+                RpcReply::value(&serde_json::json!({ "cleared": cleared }))
+            }
             methods::GET_CHAT_ACCOUNT_PIN => {
                 let p: ChatAccountPinParams = parse_params(params)?;
                 RpcReply::value(&self.agent_accounts.chat_account_pin(p.harness, &p.chat_id))
@@ -7214,6 +7220,7 @@ mod tests {
         assert!(forwardable(methods::ACTIVATE_AGENT_ACCOUNT));
         assert!(forwardable(methods::PIN_CHAT_ACCOUNT));
         assert!(forwardable(methods::GET_CHAT_ACCOUNT_PIN));
+        assert!(forwardable(methods::CLEAR_ACCOUNT_LIMIT));
         // A chat's account is the person's to pick, never an agent's.
         assert!(!zeron_rpc::agent_allowed(methods::PIN_CHAT_ACCOUNT));
         // A key's name is no secret: renamed wherever the key lives.

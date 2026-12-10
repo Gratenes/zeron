@@ -736,7 +736,14 @@ impl AgentAccounts {
             .filter(|slot| holds_token(harness, &slot.credentials))
             .map(|slot| {
                 let entry = usage.get(&usage_key(harness, &slot.account_key));
+                // A probe reading older than a real reply that said there is
+                // room is no limit (the reply beats the numbers, both ways).
                 let probed = entry
+                    .filter(|entry| {
+                        !entry
+                            .allowed_at
+                            .is_some_and(|at| entry.fetched_at.is_none_or(|fetched| fetched <= at))
+                    })
                     .and_then(|entry| entry.usage.as_ref())
                     .and_then(|usage| binding_usage(&usage.windows, now));
                 let limited = state.limited_until(harness, &slot.id, now).is_some();
@@ -1278,6 +1285,118 @@ impl AgentAccounts {
     /// per-process isolation (Claude Code, Cursor, Devin). `None`: not in
     /// effect for it (or its harness rotates through the proxy).
     pub(crate) async fn rotation_run(
+        &self,
+        harness: HarnessId,
+        chat_id: &str,
+    ) -> Option<RotationRun> {
+        let run = self.rotation_run_assigned(harness, chat_id).await;
+        // A run on the live login (no account to pick, every one limited; or
+        // the chat's account is the live one) while the live login is dead
+        // (signed out, its token refused): never there. The signed-in account
+        // that frees up soonest takes it: one with room, else the earliest
+        // reset (its own limit reply then says when, which a dead login never
+        // would).
+        let on_live = run
+            .as_ref()
+            .is_none_or(|r| r.credential.ends_with(&format!(":{LIVE}")));
+        if !on_live
+            || harness != HarnessId::ClaudeCode
+            || self.rotation_mechanism(harness) != RotationMechanism::Env
+            || !self.rotation_enabled(harness)
+        {
+            return run;
+        }
+        let live_slot = self
+            .live_account_key(harness, None)
+            .await
+            .map(|key| super::slot_id_for(harness, &key))?;
+        if !self.login_dead(harness, &live_slot) {
+            return run;
+        }
+        match self.soonest_other_run(harness, &live_slot).await {
+            Some(other) => {
+                tracing::warn!(chat = %chat_id, live = %live_slot, to = %other.account_id,
+                    "the live Claude login is signed out; running on the account that frees up soonest instead");
+                Some(other)
+            }
+            None => run,
+        }
+    }
+
+    /// Whether `slot_id`'s login is dead: its token was refused (a probe's
+    /// 401/400, or a run refused on it) and nothing has worked since.
+    pub(super) fn login_dead(&self, harness: HarnessId, slot_id: &str) -> bool {
+        let Some(slot) = self.read_slot(harness, slot_id) else {
+            return false;
+        };
+        lock(&self.inner.usage)
+            .get(&usage_key(harness, &slot.account_key))
+            .is_some_and(|entry| rejected(entry, &slot))
+    }
+
+    /// A run on the signed-in account (other than `live_slot`) that frees up
+    /// soonest: one not reported full first, then by when its limit resets.
+    async fn soonest_other_run(&self, harness: HarnessId, live_slot: &str) -> Option<RotationRun> {
+        let now = now_ms();
+        let mut ranked: Vec<(i64, Slot)> = {
+            let state = lock(&self.inner.rotation);
+            self.rotation_candidates(harness, &state, &[], None)
+                .into_iter()
+                .filter(|(slot, c)| c.usable && slot.id != live_slot)
+                .map(|(slot, _)| (state.limited_until(harness, &slot.id, now).unwrap_or(0), slot))
+                .collect()
+        };
+        ranked.sort_by_key(|(until, _)| *until);
+        for (_, slot) in ranked {
+            if !super::logins::login_dir_usable() {
+                if let Ok(token) = self.fresh_claude_token(&slot).await {
+                    return Some(RotationRun {
+                        account_id: slot.id.clone(),
+                        credential: format!("rotation:{}:{}", slot.id, short_hash(&token)),
+                        env: BTreeMap::from([("CLAUDE_CODE_OAUTH_TOKEN".into(), token)]),
+                    });
+                }
+                continue;
+            }
+            match self.claude_login_run(&slot).await {
+                Ok(Some(run)) => {
+                    return Some(RotationRun {
+                        account_id: slot.id.clone(),
+                        credential: run.credential,
+                        env: run.env,
+                    });
+                }
+                Err(error @ ProbeError::Unauthorized { .. }) => self.mark_rejected(&slot, error),
+                // (It is the live login under another name, or not at hand.)
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Takes back the limit a reply reported for `account_id` (a reset made
+    /// on claude.ai, say), so rotation may pick it again at once. Whether one
+    /// was recorded.
+    pub(crate) fn clear_account_limit(&self, harness: HarnessId, account_id: &str) -> bool {
+        let mut state = lock(&self.inner.rotation);
+        let cleared = state
+            .limited
+            .get_mut(&harness)
+            .and_then(|limited| limited.remove(account_id))
+            .is_some();
+        if let Some(windows) = state.limited_windows.get_mut(&harness) {
+            windows.remove(account_id);
+        }
+        if cleared {
+            state.prune(now_ms());
+            self.persist_rotation(&state);
+            tracing::info!(harness = ?harness, account = %account_id, "an account's recorded usage limit was cleared");
+        }
+        cleared
+    }
+
+    /// [`Self::rotation_run`] by the chat's assignment alone.
+    async fn rotation_run_assigned(
         &self,
         harness: HarnessId,
         chat_id: &str,
