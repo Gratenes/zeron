@@ -635,6 +635,14 @@ struct ConsumeCodexResetCreditParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ConsumeClaudeLimitResetParams {
+    account_id: String,
+    grant_id: String,
+    idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StartAgentLoginParams {
     harness: HarnessId,
     #[serde(default)]
@@ -2932,6 +2940,7 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_AGENT_LOGIN
             | methods::RELAY_AGENT_LOGIN_CALLBACK
             | methods::CONSUME_CODEX_RESET_CREDIT
+            | methods::CONSUME_CLAUDE_LIMIT_RESET
             | methods::UPLOAD_CHUNK
             | methods::UPLOAD_COMMIT
             | methods::READ_ATTACHMENT_CHUNK
@@ -6195,6 +6204,15 @@ impl RpcService for EngineRpc {
                 let outcome = self
                     .agent_accounts
                     .consume_codex_reset_credit(&p.account_id, &p.credit_id, &p.idempotency_key)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&outcome)
+            }
+            methods::CONSUME_CLAUDE_LIMIT_RESET => {
+                let p: ConsumeClaudeLimitResetParams = parse_params(params)?;
+                let outcome = self
+                    .agent_accounts
+                    .consume_claude_limit_reset(&p.account_id, &p.grant_id, &p.idempotency_key)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&outcome)

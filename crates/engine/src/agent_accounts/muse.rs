@@ -387,6 +387,7 @@ impl AgentAccounts {
                     windows,
                     plan_label,
                     codex_reset_credits: None,
+                    claude_limit_resets: None,
                 }),
                 String::new(),
                 now_ms(),

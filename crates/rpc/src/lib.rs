@@ -230,6 +230,7 @@ pub mod methods {
     pub const POLL_AGENT_LOGIN: &str = "PollAgentLogin";
     pub const CANCEL_AGENT_LOGIN: &str = "CancelAgentLogin";
     pub const CONSUME_CODEX_RESET_CREDIT: &str = "ConsumeCodexResetCredit";
+    pub const CONSUME_CLAUDE_LIMIT_RESET: &str = "ConsumeClaudeLimitReset";
     pub const UPLOAD_CHUNK: &str = "UploadChunk";
     pub const UPLOAD_COMMIT: &str = "UploadCommit";
     pub const READ_ATTACHMENT_CHUNK: &str = "ReadAttachmentChunk";

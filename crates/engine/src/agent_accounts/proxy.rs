@@ -554,11 +554,16 @@ impl AgentAccounts {
             .usage
             .as_ref()
             .and_then(|u| u.codex_reset_credits.clone());
+        let claude_limit_resets = entry
+            .usage
+            .as_ref()
+            .and_then(|u| u.claude_limit_resets.clone());
         entry.record(
             Ok(UsageSnapshot {
                 windows,
                 plan_label,
                 codex_reset_credits,
+                claude_limit_resets,
             }),
             credentials_fingerprint(&slot.credentials),
             now_ms(),

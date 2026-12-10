@@ -258,6 +258,7 @@ fn exhaust(accounts: &AgentAccounts, slot: &Slot) {
                 }],
                 plan_label: None,
                 codex_reset_credits: None,
+                claude_limit_resets: None,
             }),
             fetched_at: Some(now_ms()),
             ..Default::default()
@@ -1203,6 +1204,7 @@ fn probed(accounts: &AgentAccounts, slot: &Slot, session: f32, week: f32) {
                 ],
                 plan_label: None,
                 codex_reset_credits: None,
+                claude_limit_resets: None,
             }),
             fetched_at: Some(now_ms()),
             checked_at: now_ms(),

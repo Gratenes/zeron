@@ -99,8 +99,9 @@ use sha2::{Digest, Sha256};
 
 use zeron_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
-    AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
-    CodexResetCredits, CodexResetOutcome, HarnessId,
+    AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, ClaudeLimitResetGrant,
+    ClaudeLimitResetOutcome, ClaudeLimitResets, CodexResetCredit, CodexResetCredits,
+    CodexResetOutcome, HarnessId,
 };
 
 use crate::repos::home_dir;
@@ -151,6 +152,24 @@ const CLAUDE_LOOPBACK_SUCCESS_URL: &str =
     "https://platform.claude.com/oauth/code/success?app=claude-code";
 const CLAUDE_LOOPBACK_SCOPES: &str = "org:create_api_key user:profile user:inference \
      user:sessions:claude_code user:mcp_servers user:file_upload user:plugins";
+/// Where a Claude login claims one of its limit resets (`{org}`: its
+/// organization's uuid). claude.ai's own page posts to
+/// `claude.ai/api/organizations/{org}/reset_rate_limits` (seen answering 405
+/// `Allow: POST` to a GET); Claude Code 2.1.341's `/limit-reset` names the
+/// same `/reset_rate_limits` with its OAuth organization. This is that path
+/// on the OAuth API, not yet seen answering a claim.
+const CLAUDE_RESET_LIMITS_URL: &str =
+    "https://api.anthropic.com/api/oauth/organizations/{org}/reset_rate_limits";
+/// The claim body's two keys: the grant to spend and the request's
+/// idempotency key. Read from Claude Code 2.1.341 (its claim refusals name
+/// `grant_id_required`, and it keeps an unsettled claim's request id to send
+/// again), not yet seen on the wire: change them here, and only here.
+const CLAUDE_RESET_BODY_KEYS: ClaudeResetBodyKeys = ClaudeResetBodyKeys {
+    grant: "grant_id",
+    request: "request_id",
+};
+const CLAUDE_RESET_SIGNED_OUT: &str =
+    "Claude could not be verified for this login: it needs to be refreshed. Sign in again first.";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_RESET_CREDITS_URL: &str =
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
@@ -531,6 +550,8 @@ struct UsageSnapshot {
     plan_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_reset_credits: Option<CodexResetCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude_limit_resets: Option<ClaudeLimitResets>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -758,6 +779,8 @@ struct ProbeEndpoints {
     /// Where a cheap messages call reads an account's rate-limit headers
     /// (see [`AgentAccounts::claude_full_now`]).
     claude_messages: String,
+    /// [`CLAUDE_RESET_LIMITS_URL`]: `{org}` is the login's organization.
+    claude_reset_limits: String,
     codex_usage: String,
     codex_reset_credits: String,
     codex_consume_reset: String,
@@ -793,6 +816,12 @@ impl Default for ProbeEndpoints {
                 "http://127.0.0.1:9/messages".into()
             } else {
                 "https://api.anthropic.com/v1/messages".into()
+            },
+            // Never a real claim from a test.
+            claude_reset_limits: if cfg!(test) {
+                "http://127.0.0.1:9/{org}/reset_rate_limits".into()
+            } else {
+                CLAUDE_RESET_LIMITS_URL.into()
             },
             codex_usage: CODEX_USAGE_URL.into(),
             codex_reset_credits: CODEX_RESET_CREDITS_URL.into(),
@@ -1241,6 +1270,8 @@ impl AgentAccounts {
                     ),
                     codex_reset_credits: snapshot
                         .and_then(|usage| usage.codex_reset_credits.clone()),
+                    claude_limit_resets: snapshot
+                        .and_then(|usage| usage.claude_limit_resets.clone()),
                     usage_fetched_at: entry.and_then(|entry| entry.fetched_at),
                     usage_error: entry.and_then(|entry| {
                         if let Some(owner) = foreign_login(entry, slot) {
@@ -1282,6 +1313,7 @@ impl AgentAccounts {
                     active: true,
                     usage_windows: Vec::new(),
                     codex_reset_credits: None,
+                    claude_limit_resets: None,
                     usage_fetched_at: None,
                     usage_error: None,
                     needs_signin: false,
@@ -5688,12 +5720,154 @@ impl AgentAccounts {
             self.inner
                 .http
                 .get(&self.inner.endpoints.claude_usage)
+                // (The same reading, with the account's limit resets in it:
+                // what Claude Code's own `/limit-reset` asks. No extra call.)
+                .query(&[("cedar_ember", "1")])
                 .bearer_auth(access_token)
                 .header("anthropic-beta", "oauth-2025-04-20")
                 .header("Content-Type", "application/json"),
         )
         .await?;
-        claude_usage_windows(&body).ok_or_else(|| schema_error("claude-code", &body))
+        let mut snapshot =
+            claude_usage_windows(&body).ok_or_else(|| schema_error("claude-code", &body))?;
+        snapshot.claude_limit_resets = parse_claude_limit_resets(&body);
+        Ok(snapshot)
+    }
+
+    /// The account's limit resets as Anthropic lists them now (a fresh
+    /// reading, not the cached one), with the token it was read with: the one
+    /// a claim then uses. A dead token on a login that isn't the live one is
+    /// refreshed once, as the usage probe does.
+    async fn claude_limit_resets_now(
+        &self,
+        slot: &Slot,
+    ) -> Result<(ClaudeLimitResets, Option<f32>, String), EngineError> {
+        let token = slot
+            .credentials
+            .get("claudeAiOauth")
+            .and_then(|oauth| str_field(oauth, "accessToken"))
+            .ok_or_else(|| EngineError::Other(CLAUDE_RESET_SIGNED_OUT.into()))?;
+        let (snapshot, token) = match self.claude_usage_request(&token).await {
+            Err(ProbeError::Unauthorized { .. })
+                if self.inner.endpoints.allow_slot_refresh
+                    && self.claude_slot_is_not_live(slot).await =>
+            {
+                let fresh = self
+                    .refresh_claude_slot(slot)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| EngineError::Other(CLAUDE_RESET_SIGNED_OUT.into()))?;
+                (self.claude_usage_request(&fresh).await, fresh)
+            }
+            other => (other, token),
+        };
+        let snapshot = snapshot.map_err(|error| match error {
+            ProbeError::Unauthorized { .. } | ProbeError::NoCredentials { .. } => {
+                EngineError::Other(CLAUDE_RESET_SIGNED_OUT.into())
+            }
+            ProbeError::RateLimited { .. } => EngineError::Other(
+                "Claude's usage reading is busy just now, so nothing was used. Try again in a minute."
+                    .into(),
+            ),
+            _ => EngineError::Other(
+                "Couldn't read this account's limit resets from Claude, so nothing was used."
+                    .into(),
+            ),
+        })?;
+        let session = snapshot.windows.first().map(|w| w.used_fraction);
+        let resets = snapshot.claude_limit_resets.ok_or_else(|| {
+            EngineError::Other("Claude didn't list limit resets for this account.".into())
+        })?;
+        Ok((resets, session, token))
+    }
+
+    /// Use one of a Claude account's limit resets (`grant_id`, from its
+    /// `claudeLimitResets`). `request_id` is the claim's idempotency key: the
+    /// same one again (after a timeout, say) never spends two. Read first (the
+    /// grant must still be there and usable), claimed, then read again to
+    /// confirm it went through (see [`ClaudeLimitResetOutcome`]).
+    pub async fn consume_claude_limit_reset(
+        &self,
+        account_id: &str,
+        grant_id: &str,
+        request_id: &str,
+    ) -> Result<ClaudeLimitResetOutcome, EngineError> {
+        if !claude_reset_id_ok(grant_id) || !claude_reset_id_ok(request_id) {
+            return Err(EngineError::Other("Select a reset and try again.".into()));
+        }
+        let slot = self
+            .read_slots(HarnessId::ClaudeCode)
+            .into_iter()
+            .find(|slot| slot.id == account_id)
+            .ok_or_else(|| EngineError::Other("This Claude account is no longer saved.".into()))?;
+        if slot.profile.auth_kind == AgentAuthKind::ApiKey {
+            return Err(EngineError::Other(
+                "An API key has no limit resets: only a Claude subscription login does.".into(),
+            ));
+        }
+        let org = claude_slot_org(&slot).ok_or_else(|| {
+            EngineError::Other(
+                "This login doesn't say which Claude organization it's in. Sign in again first."
+                    .into(),
+            )
+        })?;
+        let (before, session_before, token) = self.claude_limit_resets_now(&slot).await?;
+        let outcome = |outcome: &str, reason: Option<String>| ClaudeLimitResetOutcome {
+            outcome: outcome.into(),
+            reason,
+        };
+        if !before.eligible {
+            return Ok(match before.ineligible_reason.as_deref() {
+                Some("surface") => outcome("elsewhere", None),
+                reason => outcome("unavailable", reason.map(str::to_owned)),
+            });
+        }
+        let Some(grant) = before.grants.iter().find(|g| g.id == grant_id) else {
+            return Ok(outcome("gone", None));
+        };
+        if grant.resets_left == 0 {
+            return Ok(outcome("gone", None));
+        }
+        if !grant.usable_now {
+            return Ok(outcome("unavailable", grant.unavailable_reason.clone()));
+        }
+        let url = self.inner.endpoints.claude_reset_limits.replace("{org}", &org);
+        let response = self
+            .inner
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .json(&claude_reset_claim_body(grant_id, request_id))
+            .send()
+            .await
+            .map_err(|e| EngineError::Other(format!("Could not reach Claude to use the reset: {e}")))?;
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+        if !status.is_success() {
+            if let Some(word) = claude_reset_refusal(&body) {
+                return Ok(word);
+            }
+            return Err(EngineError::Other(match status.as_u16() {
+                401 | 403 => CLAUDE_RESET_SIGNED_OUT.to_string(),
+                code => format!(
+                    "Claude didn't take the reset (HTTP {code}). Trying again won't use two."
+                ),
+            }));
+        }
+        let key = usage_key(HarnessId::ClaudeCode, &slot.account_key);
+        if let Some(entry) = lock(&self.inner.usage).get_mut(&key) {
+            entry.checked_at = 0;
+            entry.retry_at = None;
+        }
+        let confirmed = match self.claude_limit_resets_now(&slot).await {
+            Ok((after, session_after, _)) => {
+                claude_reset_went_through(&before, &after, grant_id, session_before, session_after)
+            }
+            Err(_) => false,
+        };
+        Ok(outcome(if confirmed { "reset" } else { "unconfirmed" }, None))
     }
 
     async fn codex_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
@@ -5898,6 +6072,7 @@ impl AgentAccounts {
             windows,
             plan_label: None,
             codex_reset_credits: None,
+            claude_limit_resets: None,
         })
     }
 
@@ -6771,6 +6946,7 @@ impl AntigravityLogin {
             active: true,
             usage_windows: Vec::new(),
             codex_reset_credits: None,
+            claude_limit_resets: None,
             usage_fetched_at: None,
             usage_error: None,
             needs_signin: false,
@@ -7615,6 +7791,128 @@ fn parse_codex_reset_credits(body: &serde_json::Value) -> Option<CodexResetCredi
     })
 }
 
+/// The keys of a Claude limit-reset claim's body ([`CLAUDE_RESET_BODY_KEYS`]).
+struct ClaudeResetBodyKeys {
+    grant: &'static str,
+    request: &'static str,
+}
+
+fn claude_reset_claim_body(grant_id: &str, request_id: &str) -> serde_json::Value {
+    let mut body = serde_json::Map::new();
+    body.insert(CLAUDE_RESET_BODY_KEYS.grant.into(), grant_id.into());
+    body.insert(CLAUDE_RESET_BODY_KEYS.request.into(), request_id.into());
+    serde_json::Value::Object(body)
+}
+
+/// A grant or request id that is safe to send (Claude Code refuses to claim
+/// with a malformed one too): 1–128 letters, digits, `.`, `_` or `-`.
+fn claude_reset_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The organization a Claude login is in (its OAuth secret's, else its saved
+/// identity's): a claim names it.
+fn claude_slot_org(slot: &Slot) -> Option<String> {
+    slot.credentials
+        .get("claudeAiOauth")
+        .and_then(|oauth| str_field(oauth, "organizationUuid"))
+        .or_else(|| {
+            slot.claude_config
+                .as_ref()
+                .and_then(|cfg| cfg.get("oauthAccount"))
+                .and_then(|oa| str_field(oa, "organizationUuid"))
+        })
+        .filter(|org| claude_reset_id_ok(org))
+}
+
+/// The `cedar_ember` block of a Claude usage reply: none when the reply has
+/// none (the field missing or `null`).
+fn parse_claude_limit_resets(body: &serde_json::Value) -> Option<ClaudeLimitResets> {
+    let block = body.get("cedar_ember").filter(|b| b.is_object())?;
+    let grants = block
+        .get("grants")
+        .and_then(|g| g.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let id = str_field(g, "id")?;
+            Some(ClaudeLimitResetGrant {
+                label: str_field(g, "label").unwrap_or_else(|| "Limit reset".into()),
+                resets_left: g.get("resets_left").and_then(|v| v.as_u64()).unwrap_or(0),
+                resets_total: g.get("resets_total").and_then(|v| v.as_u64()).unwrap_or(0),
+                ends_at: parse_when(g.get("ends_at")),
+                clears: g
+                    .get("clears")
+                    .and_then(|c| c.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect(),
+                usable_now: g.get("usable_now").and_then(|v| v.as_bool()).unwrap_or(false),
+                use_requires_limit: g
+                    .get("use_requires_limit")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                unavailable_reason: str_field(g, "unavailable_reason"),
+                gives_back_weekly: g
+                    .get("gives_back_weekly")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                id,
+            })
+        })
+        .collect();
+    Some(ClaudeLimitResets {
+        eligible: block.get("eligible").and_then(|v| v.as_bool()).unwrap_or(false),
+        ineligible_reason: str_field(block, "ineligible_reason"),
+        at_limit: block.get("at_limit").and_then(|v| v.as_bool()).unwrap_or(false),
+        next_grant_id: str_field(block, "next_grant_id"),
+        cooldown_until: parse_when(block.get("cooldown_until")),
+        grants,
+    })
+}
+
+/// A refused claim Anthropic named (Claude Code 2.1.341 knows these codes):
+/// the grant is gone, or another must be spent first. Anything else is an
+/// error for the caller.
+fn claude_reset_refusal(body: &serde_json::Value) -> Option<ClaudeLimitResetOutcome> {
+    let text = body.to_string();
+    let word = |outcome: &str| ClaudeLimitResetOutcome {
+        outcome: outcome.into(),
+        reason: None,
+    };
+    if text.contains("not_next_grant") {
+        Some(word("not_next"))
+    } else if text.contains("unknown_grant") || text.contains("no_grant") {
+        Some(word("gone"))
+    } else {
+        None
+    }
+}
+
+/// Whether a re-read after a claim shows it spent: that grant has fewer
+/// resets left (or is gone), or the 5-hour limit it refills dropped.
+fn claude_reset_went_through(
+    before: &ClaudeLimitResets,
+    after: &ClaudeLimitResets,
+    grant_id: &str,
+    session_before: Option<f32>,
+    session_after: Option<f32>,
+) -> bool {
+    let left = |r: &ClaudeLimitResets| {
+        r.grants
+            .iter()
+            .find(|g| g.id == grant_id)
+            .map_or(0, |g| g.resets_left)
+    };
+    if left(after) < left(before) {
+        return true;
+    }
+    matches!((session_before, session_after), (Some(b), Some(a)) if b > 0.0 && a + 0.05 < b)
+}
+
 fn parse_cursor_auth(auth: serde_json::Value) -> Option<Detected> {
     let api_key = str_field(&auth, "apiKey")?;
     let email = str_field(&auth, "email");
@@ -7931,6 +8229,7 @@ fn antigravity_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot>
         windows,
         plan_label,
         codex_reset_credits: None,
+        claude_limit_resets: None,
     })
 }
 
@@ -7939,6 +8238,7 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
         windows,
         plan_label,
         codex_reset_credits: None,
+        claude_limit_resets: None,
     })
 }
 
@@ -7947,6 +8247,7 @@ fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
         windows,
         plan_label,
         codex_reset_credits: None,
+        claude_limit_resets: None,
     })
 }
 
@@ -11704,6 +12005,7 @@ mod probe_tests {
             }],
             plan_label: None,
             codex_reset_credits: None,
+            claude_limit_resets: None,
         }
     }
 
@@ -12581,6 +12883,7 @@ mod login_tests {
                     }],
                     plan_label: None,
                     codex_reset_credits: None,
+                    claude_limit_resets: None,
                 }),
                 credentials_fingerprint(&dead.credentials),
                 1_000,
@@ -13346,6 +13649,278 @@ mod login_tests {
             );
         }
         assert!(no_sign_in_homes_left(tmp.path()));
+    }
+
+    /// A usage reply with a `cedar_ember` block: the November full reset
+    /// (`left` of it) and a Fable reset, as claude.ai listed them.
+    fn cedar_ember_reply(eligible: bool, reason: Option<&str>, left: u64, session: f64) -> String {
+        serde_json::json!({
+            "five_hour": { "utilization": session, "resets_at": "2026-12-10T07:00:00Z" },
+            "seven_day": { "utilization": 57.0, "resets_at": "2026-12-14T15:00:00Z" },
+            "cedar_ember": {
+                "eligible": eligible,
+                "ineligible_reason": reason,
+                "at_limit": false,
+                "exhausted": [],
+                "grants": if eligible { serde_json::json!([
+                    {
+                        "id": "full-reset-2611",
+                        "label": "One full limit reset (November 2026)",
+                        "resets_total": 1, "resets_left": left,
+                        "starts_at": "2026-11-10T21:30:00+00:00",
+                        "ends_at": "2026-12-10T22:00:00+00:00",
+                        "clears": ["five_hour", "seven_day", "seven_day_overage_included"],
+                        "usable_now": left > 0, "use_requires_limit": false,
+                        "type": "full", "unavailable_reason": null, "gives_back_weekly": false
+                    },
+                    {
+                        "id": "launch-2610-fable",
+                        "label": "New model launch: one Fable reset",
+                        "resets_total": 1, "resets_left": 1,
+                        "ends_at": "2027-03-09T07:59:00+00:00",
+                        "clears": ["five_hour", "seven_day_overage_included"],
+                        "usable_now": true, "gives_back_weekly": true
+                    }
+                ]) } else { serde_json::json!([]) },
+                "next_grant_id": if eligible { serde_json::json!("full-reset-2611") } else { serde_json::Value::Null },
+                "cooldown_until": null,
+            }
+        })
+        .to_string()
+    }
+
+    /// Answers usage reads with `reads` in turn (the last one after that) and
+    /// a claim with `claim`, keeping every request it saw.
+    async fn reset_server(
+        reads: Vec<String>,
+        claim: (&'static str, &'static str),
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut served = 0usize;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = vec![0u8; 16 * 1024];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).to_string();
+                let reply = if text.starts_with("GET ") {
+                    let body = reads[served.min(reads.len() - 1)].clone();
+                    served += 1;
+                    http_response("200 OK", &[("Content-Type", "application/json")], &body)
+                } else if text.starts_with("POST ") {
+                    http_response(claim.0, &[("Content-Type", "application/json")], claim.1)
+                } else {
+                    http_response("200 OK", &[], "")
+                };
+                log.lock().unwrap().push(text);
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        (base, seen)
+    }
+
+    fn reset_accounts(root: &Path, base: &str) -> (AgentAccounts, Slot) {
+        let endpoints = ProbeEndpoints {
+            claude_usage: format!("{base}/api/oauth/usage"),
+            claude_reset_limits: format!("{base}/api/oauth/organizations/{{org}}/reset_rate_limits"),
+            ..Default::default()
+        };
+        let accounts = AgentAccounts::with_endpoints(config(root), endpoints, Default::default());
+        let mut slot = claude_slot("acct-r", "r@example.com", "rt-r", now_ms() + 3_600_000);
+        slot.credentials["claudeAiOauth"]["organizationUuid"] = "org-1".into();
+        accounts.write_slot(&slot).unwrap();
+        (accounts, slot)
+    }
+
+    fn claims(seen: &Mutex<Vec<String>>) -> Vec<String> {
+        seen.lock().unwrap().iter().filter(|r| r.starts_with("POST ")).cloned().collect()
+    }
+
+    #[test]
+    fn claude_limit_resets_are_read_from_the_usage_reply() {
+        let body: serde_json::Value =
+            serde_json::from_str(&cedar_ember_reply(true, None, 1, 57.0)).unwrap();
+        let resets = parse_claude_limit_resets(&body).expect("a cedar_ember block");
+        assert!(resets.eligible);
+        assert_eq!(resets.next_grant_id.as_deref(), Some("full-reset-2611"));
+        assert_eq!(resets.grants.len(), 2);
+        let full = &resets.grants[0];
+        assert_eq!(full.label, "One full limit reset (November 2026)");
+        assert_eq!(full.resets_left, 1);
+        assert!(full.usable_now && !full.gives_back_weekly);
+        assert_eq!(full.clears, ["five_hour", "seven_day", "seven_day_overage_included"]);
+        assert_eq!(
+            full.ends_at,
+            Some("2026-12-10T22:00:00Z".parse::<DateTime<Utc>>().unwrap())
+        );
+        assert!(resets.grants[1].gives_back_weekly);
+
+        // Claude Code's surface: not offered, none listed.
+        let gated: serde_json::Value =
+            serde_json::from_str(&cedar_ember_reply(false, Some("surface"), 0, 10.0)).unwrap();
+        let gated = parse_claude_limit_resets(&gated).unwrap();
+        assert!(!gated.eligible);
+        assert_eq!(gated.ineligible_reason.as_deref(), Some("surface"));
+        assert!(gated.grants.is_empty());
+
+        // A reply without the block (or with it null): none at all.
+        assert_eq!(parse_claude_limit_resets(&serde_json::json!({ "five_hour": {} })), None);
+        assert_eq!(parse_claude_limit_resets(&serde_json::json!({ "cedar_ember": null })), None);
+    }
+
+    #[test]
+    fn a_claude_reset_claim_body_uses_the_one_set_of_keys() {
+        let body = claude_reset_claim_body("full-reset-2611", "4f0c-req");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                CLAUDE_RESET_BODY_KEYS.grant: "full-reset-2611",
+                CLAUDE_RESET_BODY_KEYS.request: "4f0c-req",
+            })
+        );
+        assert!(claude_reset_id_ok("full-reset-2611"));
+        assert!(claude_reset_id_ok("6f9619ff-8b86-4011-b42d-00c04fc964ff"));
+        for bad in ["", "a/b", "a b", "x?y=1", &"z".repeat(129)] {
+            assert!(!claude_reset_id_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn claude_reset_refusals_and_confirmation_read_right() {
+        let refusal = |code: &str| {
+            claude_reset_refusal(&serde_json::json!({ "error": { "type": code } }))
+                .map(|o| o.outcome)
+        };
+        assert_eq!(refusal("not_next_grant").as_deref(), Some("not_next"));
+        assert_eq!(refusal("unknown_grant").as_deref(), Some("gone"));
+        assert_eq!(refusal("no_grant").as_deref(), Some("gone"));
+        assert_eq!(refusal("permission_error"), None);
+
+        let read = |left: u64| {
+            let body: serde_json::Value =
+                serde_json::from_str(&cedar_ember_reply(true, None, left, 57.0)).unwrap();
+            parse_claude_limit_resets(&body).unwrap()
+        };
+        let id = "full-reset-2611";
+        assert!(claude_reset_went_through(&read(1), &read(0), id, Some(0.57), Some(0.57)));
+        assert!(claude_reset_went_through(&read(1), &read(1), id, Some(0.57), Some(0.0)));
+        assert!(!claude_reset_went_through(&read(1), &read(1), id, Some(0.57), Some(0.57)));
+        assert!(!claude_reset_went_through(&read(1), &read(1), id, None, None));
+    }
+
+    #[tokio::test]
+    async fn a_claude_limit_reset_is_claimed_once_with_its_request_id_and_confirmed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) = reset_server(
+            vec![cedar_ember_reply(true, None, 1, 57.0), cedar_ember_reply(true, None, 0, 0.0)],
+            ("200 OK", "{}"),
+        )
+        .await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        let outcome = accounts
+            .consume_claude_limit_reset(&slot.id, "full-reset-2611", "req-1")
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, "reset");
+        let claims = claims(&seen);
+        assert_eq!(claims.len(), 1);
+        let claim = &claims[0];
+        assert!(claim.starts_with("POST /api/oauth/organizations/org-1/reset_rate_limits "), "{claim}");
+        assert!(claim.contains("Bearer at-rt-r"));
+        let body: serde_json::Value =
+            serde_json::from_str(claim.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body, claude_reset_claim_body("full-reset-2611", "req-1"));
+        // Both reads asked for the resets block.
+        let reads: Vec<_> = seen.lock().unwrap().iter().filter(|r| r.starts_with("GET ")).cloned().collect();
+        assert_eq!(reads.len(), 2);
+        assert!(reads.iter().all(|r| r.contains("cedar_ember=1")));
+    }
+
+    #[tokio::test]
+    async fn a_claude_reset_not_shown_spent_after_the_claim_is_unconfirmed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) =
+            reset_server(vec![cedar_ember_reply(true, None, 1, 57.0)], ("200 OK", "{}")).await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        let outcome = accounts
+            .consume_claude_limit_reset(&slot.id, "full-reset-2611", "req-2")
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, "unconfirmed");
+        assert_eq!(claims(&seen).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_claude_reset_is_claimed_where_none_can_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Claude Code's surface isn't offered resets: claude.ai is.
+        let (base, seen) =
+            reset_server(vec![cedar_ember_reply(false, Some("surface"), 0, 10.0)], ("200 OK", "{}")).await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        let outcome = accounts
+            .consume_claude_limit_reset(&slot.id, "full-reset-2611", "req-3")
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, "elsewhere");
+        assert!(claims(&seen).is_empty());
+
+        // A grant that isn't listed, or has none left: gone, nothing sent.
+        let (base, seen) =
+            reset_server(vec![cedar_ember_reply(true, None, 0, 57.0)], ("200 OK", "{}")).await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        for grant in ["full-reset-2611", "some-other-grant"] {
+            let outcome = accounts.consume_claude_limit_reset(&slot.id, grant, "req-4").await.unwrap();
+            assert_eq!(outcome.outcome, "gone", "{grant}");
+        }
+        assert!(claims(&seen).is_empty());
+
+        // A malformed id never reaches Anthropic.
+        assert!(accounts.consume_claude_limit_reset(&slot.id, "a/b", "req-5").await.is_err());
+        assert!(accounts.consume_claude_limit_reset(&slot.id, "full-reset-2611", "").await.is_err());
+        assert!(claims(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_claude_claim_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, _) = reset_server(
+            vec![cedar_ember_reply(true, None, 1, 57.0)],
+            ("409 Conflict", r#"{"type":"error","error":{"type":"not_next_grant"}}"#),
+        )
+        .await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        let outcome = accounts
+            .consume_claude_limit_reset(&slot.id, "full-reset-2611", "req-6")
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, "not_next");
+
+        let (base, _) = reset_server(
+            vec![cedar_ember_reply(true, None, 1, 57.0)],
+            ("500 Internal Server Error", "{}"),
+        )
+        .await;
+        let (accounts, slot) = reset_accounts(tmp.path(), &base);
+        let error = accounts
+            .consume_claude_limit_reset(&slot.id, "full-reset-2611", "req-7")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("won't use two"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_usage_probe_keeps_a_claude_accounts_limit_resets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, seen) =
+            reset_server(vec![cedar_ember_reply(true, None, 1, 57.0)], ("200 OK", "{}")).await;
+        let (accounts, _) = reset_accounts(tmp.path(), &base);
+        let snapshot = accounts.claude_usage_request("at-x").await.unwrap();
+        let resets = snapshot.claude_limit_resets.expect("resets");
+        assert_eq!(resets.grants.len(), 2);
+        assert!(seen.lock().unwrap()[0].contains("cedar_ember=1"));
     }
 }
 

@@ -1379,6 +1379,10 @@ pub struct AgentAccount {
     pub needs_signin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_reset_credits: Option<CodexResetCredits>,
+    /// A Claude account's limit resets (Anthropic's free, banked resets of
+    /// its 5-hour / weekly limits), as its usage reading listed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_limit_resets: Option<ClaudeLimitResets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1413,6 +1417,68 @@ pub struct CodexResetCredit {
 #[serde(rename_all = "camelCase")]
 pub struct CodexResetOutcome {
     pub outcome: String,
+}
+
+/// A Claude account's limit resets: Anthropic's `cedar_ember` block of the
+/// OAuth usage reply (`/api/oauth/usage?cedar_ember=1`). Not `eligible` with
+/// `ineligible_reason: "surface"`: this login's surface (Claude Code) isn't
+/// offered them yet, though claude.ai may list some for the account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLimitResets {
+    pub eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ineligible_reason: Option<String>,
+    #[serde(default)]
+    pub at_limit: bool,
+    /// The grant Anthropic spends next (a claim of another may be refused).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub grants: Vec<ClaudeLimitResetGrant>,
+}
+
+/// One grant of Claude limit resets ("One full limit reset (November
+/// 2026)", "…one Fable reset…").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLimitResetGrant {
+    pub id: String,
+    pub label: String,
+    pub resets_left: u64,
+    #[serde(default)]
+    pub resets_total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<DateTime<Utc>>,
+    /// The limits it refills (`five_hour`, `seven_day`,
+    /// `seven_day_overage_included`).
+    #[serde(default)]
+    pub clears: Vec<String>,
+    #[serde(default)]
+    pub usable_now: bool,
+    #[serde(default)]
+    pub use_requires_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    /// It gives back what Fable used of the week, not the whole week.
+    #[serde(default)]
+    pub gives_back_weekly: bool,
+}
+
+/// How a `ConsumeClaudeLimitReset` went: `reset` (claimed, and the re-read
+/// shows it spent), `unconfirmed` (claimed, but the re-read doesn't show it
+/// yet: the same request id again won't spend two), `gone` (that grant is no
+/// longer there to use), `not_next` (Anthropic spends another first),
+/// `unavailable` (listed but not usable now, `reason` says why) or
+/// `elsewhere` (this login's surface isn't offered resets: claude.ai is).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLimitResetOutcome {
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
