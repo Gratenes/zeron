@@ -477,6 +477,13 @@ impl Capture {
     ) -> Result<Self> {
         let rate = config.sample_rate();
         let channels = config.channels() as usize;
+        eprintln!(
+            "zeron-zgx: dictation: microphone {} ({rate} Hz, {channels} channels, {:?})",
+            device
+                .description()
+                .map_or_else(|_| "(unnamed)".to_owned(), |d| display_name(&d)),
+            config.sample_format()
+        );
         let audio = Arc::new(Audio::with_capacity(rate as usize * MAX_SECONDS));
         let a = audio.clone();
         let e = audio.clone();
@@ -599,6 +606,12 @@ fn record<C: Recording>(
         return Ok(None);
     }
     let audio = capture.finish()?;
+    let loudest = audio.0.iter().fold(0f32, |m, s| m.max(s.abs()));
+    eprintln!(
+        "zeron-zgx: dictation: recorded {:.1} s at {} Hz, loudest {loudest:.4}",
+        audio.0.len() as f32 / audio.1.max(1) as f32,
+        audio.1
+    );
     let _ = job.events.try_send(Event::Finalizing);
     Ok(Some(audio))
 }
@@ -831,7 +844,22 @@ impl Session {
         })
     }
     pub fn poll(&mut self) -> Option<Event> {
-        self.events.try_recv().ok()
+        match self.events.try_recv() {
+            Ok(event) => {
+                if matches!(event, Event::Final(_) | Event::Failed(_)) {
+                    self.cancel.cancel();
+                }
+                Some(event)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) if !self.cancel.is_cancelled() => {
+                self.cancel.cancel();
+                Some(Event::Failed(
+                    "Dictation ended without any words. Your draft is safe.".into(),
+                ))
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        }
     }
     pub fn finish(&mut self) {
         self.stop.store(true, Ordering::Release);
