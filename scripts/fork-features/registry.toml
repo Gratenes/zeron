@@ -587,3 +587,16 @@ markers = [
 ]
 rust = [["zeron-engine", "a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_again"]]
 
+[[feature]]
+id = "claude-no-dead-live-fallback"
+title = "Rotation: with every account full, never fall back to a dead (refused/signed-out) live login but to the signed-in account that frees up soonest; a completed turn or 'allowed' headers clear an account's limit mark and stale probe readings; ClearAccountLimit RPC"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-no-dead-live-fallback"
+commits = ["35e15b291"]
+markers = [
+  ["crates/engine/src/agent_accounts/rotation/tests.rs", 'every_account_full_never_falls_back_to_a_dead_live_login'],
+  ["crates/rpc/src/lib.rs", 'ClearAccountLimit'],
+  ["crates/engine/src/agent_accounts.rs", 'fn note_live_refused'],
+]
+rust = [["zeron-engine", "every_account_full_never_falls_back_to_a_dead_live_login"], ["zeron-engine", "a_real_reply_with_room_beats_stale_full_usage_numbers"], ["zeron-engine", "a_cleared_limit_is_picked_again_at_once"], ["zeron-engine", "a_persons_pin_is_not_passed_over_for_usage_numbers_alone"]]
+

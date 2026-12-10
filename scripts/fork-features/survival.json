@@ -9,6 +9,7 @@
  "claude-limit-relaunch-new-account": 0.85,
  "claude-limit-reply-beats-usage": 0.97,
  "claude-limit-retry-verified": 0.97,
+ "claude-no-dead-live-fallback": 0.97,
  "claude-quarantine-needs-proof": 0.97,
  "claude-rotation": 0.97,
  "claude-wiped-login-reseed": 0.97,
