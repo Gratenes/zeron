@@ -210,6 +210,11 @@ pub mod methods {
     pub const PIN_CHAT_ACCOUNT: &str = "PinChatAccount";
     /// `{chatId, harness}` → `ChatAccountPin`: the account a chat is pinned to.
     pub const GET_CHAT_ACCOUNT_PIN: &str = "GetChatAccountPin";
+    /// `{chatId}` → `{atMs}` (`null` when none): when a turn a usage limit
+    /// stopped resumes by itself (the limit card's "Resumes at …").
+    pub const GET_LIMIT_RESUME: &str = "GetLimitResume";
+    /// `{chatId}` → `{cancelled}`: the stopped turn won't resume by itself.
+    pub const CANCEL_LIMIT_RESUME: &str = "CancelLimitResume";
     pub const FORGET_AGENT_ACCOUNT: &str = "ForgetAgentAccount";
     /// `{harness, enabled}`: turn account rotation (new chats spread across
     /// the harness's saved accounts) on or off for this device. Answers the

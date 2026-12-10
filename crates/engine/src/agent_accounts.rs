@@ -531,6 +531,11 @@ struct UsageSnapshot {
     plan_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_reset_credits: Option<CodexResetCredits>,
+    /// Claude: whether the account's usage credits (paid extra usage past
+    /// the plan's limits) are on, as the usage reply says. Shown only: Zeron
+    /// never turns them on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_credits: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1241,6 +1246,7 @@ impl AgentAccounts {
                     ),
                     codex_reset_credits: snapshot
                         .and_then(|usage| usage.codex_reset_credits.clone()),
+                    usage_credits: snapshot.and_then(|usage| usage.usage_credits),
                     usage_fetched_at: entry.and_then(|entry| entry.fetched_at),
                     usage_error: entry.and_then(|entry| {
                         if let Some(owner) = foreign_login(entry, slot) {
@@ -1282,6 +1288,7 @@ impl AgentAccounts {
                     active: true,
                     usage_windows: Vec::new(),
                     codex_reset_credits: None,
+                    usage_credits: None,
                     usage_fetched_at: None,
                     usage_error: None,
                     needs_signin: false,
@@ -5439,6 +5446,37 @@ impl AgentAccounts {
         self.reassigned_after_limit(harness, chat_id, &slot.id).await
     }
 
+    /// When a chat a limit stopped (its run started with `credential`) can
+    /// run again: with rotation on, the earliest time one of its accounts has
+    /// room (a signed-in account not reported full has room now); without,
+    /// when the account the run was on resets. `None`: nothing recorded says.
+    pub(crate) async fn limit_lifts_at(&self, harness: HarnessId, _chat_id: &str, credential: &str) -> Option<i64> {
+        let now = now_ms();
+        if self.rotation_enabled(harness) {
+            let state = lock(&self.inner.rotation);
+            return self
+                .rotation_candidates(harness, &state, &[], None)
+                .iter()
+                .filter(|(_, c)| c.usable)
+                .map(|(slot, _)| {
+                    self.limited_view_locked(&state, harness, &slot.id)
+                        .map_or(now, |(until, _)| until)
+                })
+                .min();
+        }
+        let slot_id = if credential == rotation::LIVE {
+            self.live_account_key(harness, None)
+                .await
+                .map(|key| slot_id_for(harness, &key))
+        } else {
+            credential
+                .strip_prefix("login:")
+                .or_else(|| credential.strip_prefix("rotation:").and_then(|r| r.split(':').next()))
+                .map(str::to_owned)
+        };
+        slot_id.and_then(|id| self.limited_view(harness, &id)).map(|(until, _)| until)
+    }
+
     /// When a limit with no reset named most likely lifts: the window's last
     /// known reset, else a window's length (a week's limit: a day, then it
     /// is tried again), else `None` (the default cooldown).
@@ -5898,6 +5936,7 @@ impl AgentAccounts {
             windows,
             plan_label: None,
             codex_reset_credits: None,
+            usage_credits: None,
         })
     }
 
@@ -6771,6 +6810,7 @@ impl AntigravityLogin {
             active: true,
             usage_windows: Vec::new(),
             codex_reset_credits: None,
+            usage_credits: None,
             usage_fetched_at: None,
             usage_error: None,
             needs_signin: false,
@@ -7931,6 +7971,7 @@ fn antigravity_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot>
         windows,
         plan_label,
         codex_reset_credits: None,
+        usage_credits: None,
     })
 }
 
@@ -7939,6 +7980,7 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
         windows,
         plan_label,
         codex_reset_credits: None,
+        usage_credits: None,
     })
 }
 
@@ -7947,6 +7989,7 @@ fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
         windows,
         plan_label,
         codex_reset_credits: None,
+        usage_credits: body.pointer("/extra_usage/is_enabled").and_then(|v| v.as_bool()),
     })
 }
 
@@ -11411,6 +11454,7 @@ sys.exit(0)
             "extra_usage": { "is_enabled": true },
         });
         let snapshot = claude_usage_windows(&body).expect("windows");
+        assert_eq!(snapshot.usage_credits, Some(true), "usage credits on: shown, never changed");
         assert_eq!(snapshot.plan_label, None);
         let labels: Vec<_> = snapshot.windows.iter().map(|w| w.label.as_str()).collect();
         assert_eq!(labels, ["Session", "Week"]);
@@ -11704,6 +11748,7 @@ mod probe_tests {
             }],
             plan_label: None,
             codex_reset_credits: None,
+            usage_credits: None,
         }
     }
 
@@ -12581,6 +12626,7 @@ mod login_tests {
                     }],
                     plan_label: None,
                     codex_reset_credits: None,
+                    usage_credits: None,
                 }),
                 credentials_fingerprint(&dead.credentials),
                 1_000,
