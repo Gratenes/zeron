@@ -85,6 +85,11 @@ local function Session(id: Id?): Node
 			route.open_session(chat)
 			return
 		end
+		if string.match(target, "^zeron%-reset:") then
+			local s = store.session:peek()
+			shared.use_chat_usage_reset(if s then s.id else nil, if s then s.device else nil, if s then s.harness else nil)
+			return
+		end
 		local s = store.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")

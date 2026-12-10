@@ -692,6 +692,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		chat_account = accounts.chat_account,
 		on_chat_account = accounts.on_chat_account,
 		on_sign_in = accounts.on_sign_in,
+		on_use_reset = accounts.on_use_reset,
 		-- What its context holds: the chat page's ring and card, from the
 		-- side chat's own numbers (once it has run and they're reported).
 		usage = function(): any
@@ -992,6 +993,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if other then
 			route.open_session(other)
+			return
+		end
+		if string.match(target, "^zeron%-reset:") then
+			local s = view.session:peek()
+			Shared.use_chat_usage_reset(if s then s.id else nil, if s then s.device else nil, if s then s.harness else nil)
 			return
 		end
 		local s = view.session:peek()

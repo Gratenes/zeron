@@ -23,7 +23,8 @@ local locale = require("@self/locale")
 local M = {}
 
 export type Provider = { id: string, name: string, mark: string?, icon: string?, version: string?, latest: string? }
-export type Reset = { id: string, title: string, scope: string?, expires: (string | number)? }
+-- `refills` (a Claude limit reset's): "week", "fable" or "session".
+export type Reset = { id: string, title: string, scope: string?, refills: string?, expires: (string | number)? }
 export type ResetWord = { state: string, why: string? }
 export type Account = {
 	id: string?,
@@ -35,6 +36,10 @@ export type Account = {
 	banked: number?,
 	resets: { Reset }?,
 	reset: ResetWord?,
+	-- Whose resets they are ("codex", "claude"); a Claude login Anthropic
+	-- offers its resets to only on claude.ai has `resets_elsewhere`.
+	reset_vendor: string?,
+	resets_elsewhere: boolean?,
 	session_resets: number?,
 	week_resets: number?,
 	active: boolean?,
@@ -172,6 +177,9 @@ export type CardProps = {
 	-- `on_reset` the card shows none of it (setup's Your agents).
 	on_reset: ((a: Account) -> ())?,
 	on_dismiss_reset: ((a: Account) -> ())?,
+	-- A Claude account whose resets are on claude.ai: open them there
+	-- (without it, the card opens claude.ai's usage page itself).
+	on_resets_elsewhere: ((a: Account) -> ())?,
 	on_remove: ((a: Account) -> ())?,
 	sign_in_only: boolean?,
 	login_note: (() -> string?)?,
@@ -472,7 +480,50 @@ local WHY: { [string]: string } = {
 	missing = "ds.provider_card.reset_why.missing",
 	offline = "ds.provider_card.reset_why.offline",
 	failed = "ds.provider_card.reset_why.failed",
+	unconfirmed = "ds.provider_card.reset_why.unconfirmed",
+	not_next = "ds.provider_card.reset_why.not_next",
+	unavailable = "ds.provider_card.reset_why.unavailable",
+	elsewhere = "ds.provider_card.reset_why.elsewhere",
 }
+-- Where Claude's words differ from Codex's.
+local CLAUDE_WHY: { [string]: string } = {
+	signed_out = "ds.provider_card.reset_why_claude.signed_out",
+	failed = "ds.provider_card.reset_why_claude.failed",
+}
+
+local function claude(a: Account): boolean
+	return a.reset_vendor == "claude"
+end
+
+local function why_words(a: Account): string
+	local why = (if a.reset then a.reset.why else nil) or "failed"
+	local key = (if claude(a) then CLAUDE_WHY[why] else nil) or WHY[why] or WHY.failed
+	return locale.s(key)
+end
+
+M.CLAUDE_USAGE_PAGE = "https://claude.ai/settings/usage"
+
+-- A Claude account whose limit resets Anthropic offers only on claude.ai:
+-- said so, with the way there.
+local function elsewhere(c: CardProps, row: State<Account>): Node
+	return Settings.Row {
+		label = locale.t("ds.provider_card.resets_elsewhere"),
+		description = locale.t("ds.provider_card.resets_elsewhere_hint"),
+		lead = M.disc(Icon { name = "refresh", size = 16 }),
+		control = Button {
+			locale.t("ds.provider_card.open_claude_usage"),
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				if c.on_resets_elsewhere then
+					c.on_resets_elsewhere(row:peek())
+				else
+					Links.take(M.CLAUDE_USAGE_PAGE)
+				end
+			end,
+		},
+	}
+end
 
 local function banked(c: CardProps, row: State<Account>): Node
 	local function state(): string?
@@ -482,6 +533,16 @@ local function banked(c: CardProps, row: State<Account>): Node
 		local a = row:get()
 		local s = word(a)
 		return s ~= "using" and s ~= "reset" and s ~= "failed" and count(a) > 0 and math.max(a.session, a.week) >= 1
+	end
+	-- Claude's can be used before a limit is reached: offered whenever one
+	-- is there to use.
+	local function offered(): boolean
+		local a = row:get()
+		local s = word(a)
+		if claude(a) then
+			return s ~= "using" and s ~= "failed" and count(a) > 0
+		end
+		return at_limit()
 	end
 	local function until_when(): string?
 		local a = row:get()
@@ -518,8 +579,7 @@ local function banked(c: CardProps, row: State<Account>): Node
 			if s == "using" then
 				return locale.s("ds.provider_card.reset_using")
 			elseif s == "failed" then
-				local why = if a.reset then a.reset.why else nil
-				return locale.s(WHY[why or "failed"] or WHY.failed)
+				return why_words(a)
 			elseif s == "nothing" then
 				return locale.s("ds.provider_card.reset_nothing")
 			elseif s == "gone" then
@@ -530,7 +590,7 @@ local function banked(c: CardProps, row: State<Account>): Node
 				local when = until_when()
 				return if when then locale.s("ds.provider_card.banked_now", { at = when }) else locale.s("ds.provider_card.banked_now_soon")
 			end
-			return locale.s("ds.provider_card.banked_kept")
+			return locale.s(if claude(a) then "ds.provider_card.claude_banked_kept" else "ds.provider_card.banked_kept")
 		end,
 		lead = ui.presence(lead, function(kind: string): Node
 			if kind == "using" then
@@ -559,7 +619,7 @@ local function banked(c: CardProps, row: State<Account>): Node
 			ui.show(function()
 				return state() == "failed"
 			end, Button { locale.t("ds.provider_card.try_again"), tone = "secondary", size = "sm", on_click = use }),
-			ui.show(at_limit, Button { locale.t("ds.provider_card.use_reset"), tone = "secondary", size = "sm", on_click = use }),
+			ui.show(offered, Button { locale.t("ds.provider_card.use_reset"), tone = "secondary", size = "sm", on_click = use }),
 		},
 	}
 end
@@ -1397,6 +1457,10 @@ function M.Card(c: CardProps): Node
 				local a = row:get()
 				return banks(c, a) and (count(a) > 0 or word(a) ~= nil)
 			end, ui.column { w_full = true, rule(), banked(c, row) }),
+			ui.show(function()
+				local a = row:get()
+				return c.on_reset ~= nil and a.resets_elsewhere == true and a.needs_signin ~= true
+			end, ui.column { w_full = true, rule(), elsewhere(c, row) }),
 		}
 	end, { key = key })
 	local function foot(kind: string?): Node
@@ -1556,19 +1620,30 @@ function M.ResetsDialog(p: ResetsDialogProps): Node
 			if when then
 				label = locale.t(if i == 1 and #list > 1 then "ds.provider_card.reset_option_soonest" else "ds.provider_card.reset_option", { title = r.title, expires = when })
 			end
-			table.insert(options, { value = r.id, label = label, description = r.scope })
+			local scope = r.scope
+			if not scope and r.refills then
+				scope = locale.s(`ds.provider_card.refills.{r.refills}`)
+			end
+			table.insert(options, { value = r.id, label = label, description = scope })
 		end
 		return RadioGroup { value = p.choice, label = locale.t("ds.provider_card.resets_label"), options = options }
 	end
+	local function is_claude(): boolean
+		local a = p.account()
+		return a ~= nil and claude(a)
+	end
 	return Dialog {
 		open = p.open,
-		title = locale.t("ds.provider_card.resets_title"),
+		title = function(): string
+			return locale.s(if is_claude() then "ds.provider_card.claude_resets_title" else "ds.provider_card.resets_title")
+		end,
 		body = function(): string
 			local a = p.account()
+			local pre = if a and claude(a) then "ds.provider_card.claude_resets_body" else "ds.provider_card.resets_body"
 			if not a or PrivateText.hidden:get() then
-				return locale.s("ds.provider_card.resets_body_hidden")
+				return locale.s(`{pre}_hidden`)
 			end
-			return locale.s("ds.provider_card.resets_body", { email = a.email })
+			return locale.s(pre, { email = a.email })
 		end,
 		size = "md",
 		confirm = {

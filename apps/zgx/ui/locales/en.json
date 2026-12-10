@@ -936,7 +936,9 @@
       "automatic": "Automatic",
       "automatic_hint": "Spread over your accounts",
       "signed_out": "Signed out — sign in again",
-      "sign_in_again": "Sign in again…"
+      "sign_in_again": "Sign in again…",
+      "use_usage_reset": "Use a usage reset…",
+      "usage_resets_elsewhere": "Usage resets on claude.ai…"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
@@ -998,7 +1000,11 @@
         "signed_out": "Codex couldn't confirm this login. Sign in again first.",
         "missing": "This account is no longer saved on its device.",
         "offline": "Zeron can't reach the device this account is on.",
-        "failed": "Codex didn't confirm it. Trying again won't use two."
+        "failed": "Codex didn't confirm it. Trying again won't use two.",
+        "unconfirmed": "Claude hasn't shown it used yet. Check again in a moment; trying again won't use two.",
+        "not_next": "Claude uses another reset first. Choose the one that expires soonest.",
+        "unavailable": "Claude says this reset can't be used right now. Nothing was used.",
+        "elsewhere": "Anthropic offers this account's resets on claude.ai for now. Nothing was used."
       },
       "reset_nothing": "No window needed it, so the reset is still banked.",
       "reset_gone": "That reset was no longer available.",
@@ -1044,7 +1050,23 @@
       "signed_out": "Signed out",
       "sign_in_again": "Sign in again",
       "usage_as_of": "Usage as of {when}",
-      "usage_as_of_plan": "{plan} · Usage as of {when}"
+      "usage_as_of_plan": "{plan} · Usage as of {when}",
+      "reset_why_claude": {
+        "signed_out": "Claude couldn't confirm this login. Sign in again first.",
+        "failed": "Claude didn't confirm it. Trying again won't use two."
+      },
+      "claude_resets_title": "Use a Claude limit reset?",
+      "claude_resets_body": "It refills the limits for {email} now. A reset can't be undone, and it's used even if no limit was reached.",
+      "claude_resets_body_hidden": "It refills this account's limits now. A reset can't be undone, and it's used even if no limit was reached.",
+      "claude_banked_kept": "Free from Anthropic. Each one is kept until it expires.",
+      "refills": {
+        "week": "Refills the 5-hour and weekly limits",
+        "fable": "Refills the 5-hour limit and gives back what Fable used this week",
+        "session": "Refills the 5-hour limit"
+      },
+      "resets_elsewhere": "Limit resets are on claude.ai",
+      "resets_elsewhere_hint": "Anthropic offers this account's limit resets on claude.ai for now, not to Claude Code.",
+      "open_claude_usage": "Open claude.ai"
     },
     "command_palette": {
       "scope": {
@@ -3300,7 +3322,8 @@
         "image": "Image",
         "file": "File"
       },
-      "chat_account_not_set": "Couldn't change this chat's account"
+      "chat_account_not_set": "Couldn't change this chat's account",
+      "no_usage_resets": "This account has no usage resets to use"
     },
     "dictation": {
       "failed": "Dictation stopped",

@@ -4,6 +4,7 @@ local host = require("@app/screens/settings/host")
 local ds = require("@ds")
 local agents = require("@account/agents")
 local toast = require("@ds/toast")
+local Links = require("@ds/links")
 local search = require("@app/screens/settings/search")
 local devices_page = require("@app/screens/settings/devices")
 local sessions = require("@account/sessions")
@@ -283,6 +284,23 @@ local function resets_dialog(): Node
 			reset_open:set(false)
 		end
 	end)
+	-- A chat's "Use a usage reset": its account's dialog, once the account
+	-- is listed here (with resets to use).
+	ui.effect(function()
+		local asked = agents.reset_ask:get()
+		if asked == "" then
+			return
+		end
+		for _, a in now().list do
+			for _, acc in a.accounts do
+				if acc.id == asked and acc.banked ~= nil then
+					agents.reset_ask:set("")
+					open_resets(asked)
+					return
+				end
+			end
+		end
+	end)
 	return ds.ProviderCard.ResetsDialog {
 		open = reset_open,
 		account = reset_account :: any,
@@ -502,6 +520,10 @@ local function card(row: State<agents.Agent>): Node
 			if acc.id then
 				agents.dismiss_reset(acc.id)
 			end
+		end,
+		-- A Claude login whose resets Anthropic offers only on claude.ai.
+		on_resets_elsewhere = function(_acc)
+			Links.take(agents.CLAUDE_USAGE_PAGE)
 		end,
 	}
 end

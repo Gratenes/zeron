@@ -936,7 +936,9 @@
       "automatic": "自动",
       "automatic_hint": "在你的账号之间分配",
       "signed_out": "已退出登录——请重新登录",
-      "sign_in_again": "重新登录…"
+      "sign_in_again": "重新登录…",
+      "use_usage_reset": "使用一次用量重置…",
+      "usage_resets_elsewhere": "在 claude.ai 上使用用量重置…"
     },
     "effort_slider": {
       "reasoning": "推理强度"
@@ -998,7 +1000,11 @@
         "signed_out": "Codex 无法确认此登录。请先重新登录。",
         "missing": "此账户已不再保存在其设备上。",
         "offline": "Zeron 无法连接到此账户所在的设备。",
-        "failed": "Codex 没有确认。重试不会用掉两次。"
+        "failed": "Codex 没有确认。重试不会用掉两次。",
+        "unconfirmed": "Claude 尚未显示已使用。请稍后再查看；重试不会使用两次。",
+        "not_next": "Claude 会先使用另一个重置。请选择最早到期的那个。",
+        "unavailable": "Claude 表示此重置现在无法使用。未使用任何重置。",
+        "elsewhere": "Anthropic 目前只在 claude.ai 上提供此账户的重置。未使用任何重置。"
       },
       "reset_nothing": "没有需要重置的窗口，因此重置仍保留着。",
       "reset_gone": "该重置已不可用。",
@@ -1044,7 +1050,23 @@
       "sign_in_again": "重新登录",
       "usage_as_of": "用量截至 {when}",
       "usage_as_of_plan": "{plan} · 用量截至 {when}",
-      "key_base_url": "Base URL（可选）"
+      "key_base_url": "Base URL（可选）",
+      "reset_why_claude": {
+        "signed_out": "Claude 无法确认此登录。请先重新登录。",
+        "failed": "Claude 未确认。重试不会使用两次。"
+      },
+      "claude_resets_title": "使用一次 Claude 限额重置？",
+      "claude_resets_body": "这会立即恢复 {email} 的限额。重置无法撤销，即使尚未达到限额也会被使用。",
+      "claude_resets_body_hidden": "这会立即恢复此账户的限额。重置无法撤销，即使尚未达到限额也会被使用。",
+      "claude_banked_kept": "由 Anthropic 免费提供。每次重置保留至到期。",
+      "refills": {
+        "week": "恢复 5 小时限额和每周限额",
+        "fable": "恢复 5 小时限额，并退还本周 Fable 的用量",
+        "session": "恢复 5 小时限额"
+      },
+      "resets_elsewhere": "限额重置在 claude.ai 上",
+      "resets_elsewhere_hint": "Anthropic 目前只在 claude.ai 上提供此账户的限额重置，Claude Code 中暂不提供。",
+      "open_claude_usage": "打开 claude.ai"
     },
     "command_palette": {
       "scope": {
@@ -3300,7 +3322,8 @@
         "image": "图片",
         "file": "文件"
       },
-      "chat_account_not_set": "无法更改此会话的账号"
+      "chat_account_not_set": "无法更改此会话的账号",
+      "no_usage_resets": "此账户没有可用的用量重置"
     },
     "dictation": {
       "failed": "听写已停止",

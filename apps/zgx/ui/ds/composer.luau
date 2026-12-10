@@ -94,6 +94,7 @@ export type Props = {
 	chat_account: ((harness: string) -> ModelPicker.ChatAccount?)?,
 	on_chat_account: ((harness: string, id: string?) -> ())?,
 	on_sign_in: ((harness: string) -> ())?,
+	on_use_reset: ((harness: string, id: string) -> ())?,
 	-- How much of the model's context is used (0 to 1): a ring beside its
 	-- chip.
 	context: (number | () -> number)?,
@@ -1310,6 +1311,7 @@ return ui.component(function(props: Props): Node
 			chat_account = props.chat_account,
 			on_chat_account = props.on_chat_account,
 			on_sign_in = props.on_sign_in,
+			on_use_reset = props.on_use_reset,
 			placement = { side = at, align = "end", offset = 6 },
 			open_with = props.open_model,
 			showing = props.model_open,

@@ -39,6 +39,10 @@ export type Account = {
 	can_switch: boolean,
 	-- Its login needs signing in again: no chat can use it until it is.
 	needs_signin: boolean?,
+	-- Usage resets it has banked (Codex's, Claude's limit resets), or that
+	-- Anthropic offers its resets only on claude.ai.
+	banked: number?,
+	resets_elsewhere: boolean?,
 }
 -- Where a chat chooses its own account: the one it is on (none: automatic),
 -- and whether the person chose it.
@@ -61,6 +65,9 @@ export type Props = {
 	chat_account: ((harness: string) -> ChatAccount?)?,
 	on_chat_account: ((harness: string, id: string?) -> ())?,
 	on_sign_in: ((harness: string) -> ())?,
+	-- "Use a usage reset" for the account the chat is on (`on_use_reset`):
+	-- offered where it has resets banked, or they're on claude.ai.
+	on_use_reset: ((harness: string, id: string) -> ())?,
 	model: State<string?>,
 	effort: State<string?>,
 	fast: State<boolean>?,
@@ -627,6 +634,33 @@ return ui.component(function(props: Props): Node
 			placement = { side = "right", align = "start", offset = 7 },
 			on_open = sync,
 			actions = {
+				-- The account the chat is on: one of its usage resets used
+				-- (its dialog, in Settings → Providers), or claude.ai's page
+				-- where Anthropic offers them only there.
+				{
+					label = function(): string
+						local a = in_use()
+						return locale.s(
+							if a and a.resets_elsewhere and (a.banked or 0) <= 0
+								then "ds.model_picker.usage_resets_elsewhere"
+								else "ds.model_picker.use_usage_reset"
+						)
+					end,
+					icon = "refresh",
+					shown = function(): boolean
+						local a = in_use()
+						return props.on_use_reset ~= nil
+							and a ~= nil
+							and a.needs_signin ~= true
+							and ((a.banked or 0) > 0 or a.resets_elsewhere == true)
+					end,
+					on_click = function()
+						local m, a = current(), in_use()
+						if m and a and props.on_use_reset then
+							props.on_use_reset(m.harness, a.id)
+						end
+					end,
+				},
 				-- A signed-out account, in a chat's choice: signed in again
 				-- where Settings → Providers has it.
 				{

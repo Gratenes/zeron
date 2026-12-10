@@ -1141,6 +1141,7 @@ local function Composer(): Node
 			chat_account = accounts.chat_account,
 			on_chat_account = accounts.on_chat_account,
 			on_sign_in = accounts.on_sign_in,
+			on_use_reset = accounts.on_use_reset,
 			-- What its context holds (the ring shows once a window is
 			-- reported, its card saying the numbers).
 			usage = function(): ds.ComposerUsage?

@@ -6079,6 +6079,22 @@ fn reply_copy_text(entry: &Json) -> String {
         .join("\n\n")
 }
 
+/// Where a limit-reached line's "Use a usage reset" leads: the chat's link
+/// handler uses one of its account's usage resets (`shared.use_usage_reset`).
+pub(crate) const USAGE_RESET_LINK: &str = "zeron-reset:";
+
+/// A run's error as a quoted line, and, when it says a usage limit was
+/// reached, a way to use one of the account's usage resets.
+fn error_quote(part: &Json) -> String {
+    use zeron_proto::run_errors::{ProviderProblem, provider_problem};
+    let message = part["message"].as_str().unwrap_or_default();
+    let mut quote = format!("> {message}");
+    if provider_problem(message) == Some(ProviderProblem::LimitReached) {
+        quote.push_str(&format!("\n>\n> [Use a usage reset]({USAGE_RESET_LINK})"));
+    }
+    quote
+}
+
 fn blocks(entry: &Json) -> Value {
     let parts: Vec<&Json> = entry["parts"].as_array().into_iter().flatten().collect();
     blocks_of(&parts, entry["status"].as_str() == Some("streaming"))
@@ -6219,7 +6235,7 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                 }
                 let words = match kind {
                     Some("text") => part["text"].as_str().unwrap_or_default().to_owned(),
-                    Some("error") => format!("> {}", part["message"].as_str().unwrap_or_default()),
+                    Some("error") => error_quote(part),
                     _ => continue,
                 };
                 if words.trim().is_empty() {
@@ -6307,7 +6323,7 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
         }
         let words = match part["kind"].as_str() {
             Some("text") => part["text"].as_str().unwrap_or_default().to_owned(),
-            Some("error") => format!("> {}", part["message"].as_str().unwrap_or_default()),
+            Some("error") => error_quote(part),
             Some("visual") => {
                 out.push(visual_block(part));
                 continue;
@@ -7541,6 +7557,16 @@ mod stream_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limit_reached_line_offers_a_usage_reset() {
+        let limit = serde_json::json!({ "kind": "error", "message": "You've hit your limit · resets 3pm" });
+        let quote = super::error_quote(&limit);
+        assert!(quote.starts_with("> You've hit your limit · resets 3pm\n>\n> [Use a usage reset]("), "{quote}");
+        assert!(quote.ends_with(&format!("({})", super::USAGE_RESET_LINK)));
+        let other = serde_json::json!({ "kind": "error", "message": "The build failed" });
+        assert_eq!(super::error_quote(&other), "> The build failed");
+    }
+
     #[test]
     fn a_messages_time_reads_like_the_shipping_apps_on_every_platform() {
         assert_eq!(super::clock(6, 1, 16, 12), "Jul 1, 4:12 PM");

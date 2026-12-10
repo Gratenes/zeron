@@ -1,6 +1,6 @@
 local M = {}
 
-export type Reset = { id: string, title: string, scope: string?, expires: number? }
+export type Reset = { id: string, title: string, scope: string?, refills: string?, expires: number? }
 export type ResetWord = { state: string, why: string? }
 export type Account = {
 	id: string,
@@ -14,6 +14,8 @@ export type Account = {
 	banked: number?,
 	resets: { Reset }?,
 	reset: ResetWord?,
+	reset_vendor: string?,
+	resets_elsewhere: boolean?,
 	switchable: boolean?,
 	provider: string?,
 }
@@ -176,5 +178,13 @@ end
 function M.dismiss_reset(account: string)
 	ui.invoke("agents.dismiss_reset", account)
 end
+
+-- An account whose resets a chat asked to use ("Use a usage reset"):
+-- Settings → Providers opens its dialog once the account is listed there.
+M.reset_ask = ui.state("agents.reset_ask", "")
+
+-- Where Anthropic offers a Claude login's limit resets when Claude Code's
+-- surface isn't offered them.
+M.CLAUDE_USAGE_PAGE = "https://claude.ai/settings/usage"
 
 return M

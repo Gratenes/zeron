@@ -7,6 +7,7 @@ local agents = require("@account/agents")
 local cloud = require("@account/cloud")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
+local Links = require("@ds/links")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local route = require("@app/screens/shell/route")
 
@@ -1237,6 +1238,8 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
 					needs_signin = a.needs_signin == true,
+					banked = a.banked,
+					resets_elsewhere = a.resets_elsewhere == true,
 				}
 			end
 			return out
@@ -1325,7 +1328,48 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 			agents.target(if key == "" then nil else key)
 			route.settings("providers")
 		end,
+		-- "Use a usage reset" for the account the chat is on.
+		on_use_reset = function(harness: string, id: string)
+			M.use_usage_reset(account_key(device()), harness, id)
+		end,
 	}
+end
+
+-- One of `id`'s usage resets used, on the device `key` names ("": this
+-- computer's): its dialog in Settings → Providers (which asks which reset,
+-- and to confirm), or claude.ai's usage page where Anthropic offers that
+-- Claude login's resets only there. Without `id`, the account in use for
+-- `harness` there. None to use: said so.
+function M.use_usage_reset(key: string, harness: string, id: string?)
+	local list = (agents.on_device:peek()[key] or {})[harness] or {}
+	local row: any = nil
+	for _, a in list do
+		if (id ~= nil and a.id == id) or (id == nil and a.active) then
+			row = a
+			break
+		end
+	end
+	if row and (row.banked or 0) > 0 then
+		agents.target(if key == "" then nil else key)
+		agents.reset_ask:set(row.id)
+		route.settings("providers")
+	elseif row and row.resets_elsewhere then
+		Links.take(agents.CLAUDE_USAGE_PAGE)
+	else
+		toast.show { title = locale.s("chat.composer.no_usage_resets"), tone = "warning" }
+	end
+end
+
+-- A limit-reached line's "Use a usage reset" (`zeron-reset:`): for the
+-- account the chat is on, its own pin's, else the one in use on its device.
+function M.use_chat_usage_reset(chat: string?, device: string?, harness: string?)
+	if not harness then
+		toast.show { title = locale.s("chat.composer.no_usage_resets"), tone = "warning" }
+		return
+	end
+	local key = account_key(device)
+	local pin = if chat then (agents.chat_pins:peek()[key] or {})[`{chat}:{harness}`] else nil
+	M.use_usage_reset(key, harness, if pin then pin.account else nil)
 end
 
 return M

@@ -1924,17 +1924,31 @@ impl Agents {
             Reset { state: "using", why: None, credit: credit.clone(), at: now_ms(), generation },
         );
         self.publish();
-        let params = addressed_to(
-            device.as_deref(),
-            json!({ "accountId": account, "creditId": credit, "idempotencyKey": key }),
-        );
-        let reply = engine::get().call("ConsumeCodexResetCredit", params).await;
+        // A Claude account's limit reset, or a Codex account's banked one.
+        let claude = self
+            .accounts
+            .borrow()
+            .get("claude-code")
+            .is_some_and(|list| list.iter().any(|a| a["id"].as_str() == Some(account.as_str())));
+        let (method, params) = if claude {
+            (
+                "ConsumeClaudeLimitReset",
+                json!({ "accountId": account, "grantId": credit, "idempotencyKey": key }),
+            )
+        } else {
+            (
+                "ConsumeCodexResetCredit",
+                json!({ "accountId": account, "creditId": credit, "idempotencyKey": key }),
+            )
+        };
+        let reply = engine::get().call(method, addressed_to(device.as_deref(), params)).await;
         if *self.target.borrow() != device
             || self.resets.borrow().get(&account).is_none_or(|r| r.generation != generation)
         {
             return Err("cancelled");
         }
         let (state, why) = match &reply {
+            Ok(outcome) if claude => claude_reset_state(outcome["outcome"].as_str()),
             Ok(outcome) => reset_state(outcome["outcome"].as_str()),
             Err(error) => {
                 eprintln!("zeron-zgx: agents: the reset wasn't used: {error}");
@@ -2018,6 +2032,20 @@ fn reset_state(outcome: Option<&str>) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// A Claude claim's outcome (`ConsumeClaudeLimitReset`) as the card's word.
+/// `unconfirmed` keeps its request id, so trying again never spends two.
+fn claude_reset_state(outcome: Option<&str>) -> (&'static str, Option<&'static str>) {
+    match outcome {
+        Some("reset") => ("reset", None),
+        Some("gone") => ("gone", None),
+        Some("unconfirmed") => ("failed", Some("unconfirmed")),
+        Some("not_next") => ("failed", Some("not_next")),
+        Some("unavailable") => ("failed", Some("unavailable")),
+        Some("elsewhere") => ("failed", Some("elsewhere")),
+        _ => ("failed", Some("failed")),
+    }
+}
+
 fn reset_failure(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
     if engine::outcome(error) == "offline" {
@@ -2088,6 +2116,78 @@ fn banked(summary: &Json, spent: Option<&str>) -> (u64, Vec<Value>) {
     (count, list)
 }
 
+/// An account's usage resets, whoever banks them.
+enum UsageResets {
+    /// `count` banked, `list` soonest to expire first (`{ id, title, scope?,
+    /// refills?, expires? }`), and whose they are (`codex`, `claude`).
+    Banked { count: u64, list: Vec<Value>, vendor: &'static str },
+    /// A Claude login whose surface Anthropic doesn't offer resets on yet
+    /// (`ineligible_reason: "surface"`): claude.ai may list some.
+    Elsewhere,
+}
+
+fn usage_resets(account: &Json, spent: Option<&str>) -> Option<UsageResets> {
+    if account["codexResetCredits"].is_object() {
+        let (count, list) = banked(&account["codexResetCredits"], spent);
+        return Some(UsageResets::Banked { count, list, vendor: "codex" });
+    }
+    let claude = &account["claudeLimitResets"];
+    if !claude.is_object() {
+        return None;
+    }
+    if claude["eligible"].as_bool() != Some(true) {
+        return (claude["ineligibleReason"].as_str() == Some("surface")).then_some(UsageResets::Elsewhere);
+    }
+    let (count, list) = claude_banked(claude, spent);
+    Some(UsageResets::Banked { count, list, vendor: "claude" })
+}
+
+/// A Claude account's usable limit resets as the card lists them: each grant
+/// with any left (one just `spent` counts one less until fresh usage lands),
+/// soonest to expire first, and what it refills (`refills`: "week" for a
+/// full reset, "fable" for one that gives back Fable's share of the week,
+/// "session" for the 5-hour limit alone).
+fn claude_banked(summary: &Json, spent: Option<&str>) -> (u64, Vec<Value>) {
+    let mut grants: Vec<(&Json, u64)> = summary["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|g| g["usableNow"].as_bool() == Some(true))
+        .filter_map(|g| {
+            let id = g["id"].as_str()?;
+            let left = g["resetsLeft"].as_u64().unwrap_or(0);
+            let left = if Some(id) == spent { left.saturating_sub(1) } else { left };
+            (left > 0).then_some((g, left))
+        })
+        .collect();
+    let expires = |g: &Json| g["endsAt"].as_str().and_then(epoch_secs);
+    grants.sort_by_key(|(g, _)| expires(g).unwrap_or(i64::MAX));
+    let count = grants.iter().map(|(_, left)| left).sum();
+    let list = grants
+        .into_iter()
+        .map(|(g, _)| {
+            let clears: Vec<&str> = g["clears"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+            let refills = if g["givesBackWeekly"].as_bool() == Some(true) {
+                "fable"
+            } else if clears.contains(&"seven_day") {
+                "week"
+            } else {
+                "session"
+            };
+            let mut fields = vec![
+                ("id", Value::from(g["id"].as_str().unwrap_or_default())),
+                ("title", Value::from(g["label"].as_str().unwrap_or("Limit reset"))),
+                ("refills", Value::from(refills)),
+            ];
+            if let Some(at) = expires(g) {
+                fields.push(("expires", Value::from(at as f64)));
+            }
+            Value::record(fields)
+        })
+        .collect();
+    (count, list)
+}
+
 fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
     let windows = account["usageWindows"].as_array().cloned().unwrap_or_default();
     let week = windows
@@ -2132,10 +2232,17 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
     if let Some(at) = usage_as_of(account, now_ms()) {
         fields.push(("as_of", Value::from(at)));
     }
-    if account["codexResetCredits"].is_object() {
-        let (count, list) = banked(&account["codexResetCredits"], spent);
-        fields.push(("banked", Value::from(count as f64)));
-        fields.push(("resets", Value::List(list.into())));
+    match usage_resets(account, spent) {
+        Some(UsageResets::Banked { count, list, vendor }) => {
+            fields.push(("banked", Value::from(count as f64)));
+            fields.push(("resets", Value::List(list.into())));
+            fields.push(("reset_vendor", Value::from(vendor)));
+        }
+        Some(UsageResets::Elsewhere) => {
+            fields.push(("resets_elsewhere", Value::Bool(true)));
+            fields.push(("reset_vendor", Value::from("claude")));
+        }
+        None => {}
     }
     if let Some(r) = reset {
         let mut word = vec![("state", Value::from(r.state))];
@@ -2355,6 +2462,13 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
         // (And when its meters were read, where they are the last reading.)
         if let Some(at) = usage_as_of(account, now_ms()) {
             fields.push(("as_of", Value::from(at)));
+        }
+        // Its usage resets, for the composer's "Use a usage reset": how many
+        // it has banked, or that Claude offers them only on claude.ai.
+        match usage_resets(account, None) {
+            Some(UsageResets::Banked { count, .. }) => fields.push(("banked", Value::from(count as f64))),
+            Some(UsageResets::Elsewhere) => fields.push(("resets_elsewhere", Value::Bool(true))),
+            None => {}
         }
         by.entry(harness).or_default().push(Value::record(fields));
     }
@@ -2811,6 +2925,85 @@ mod tests {
         assert_eq!(value.field("session").and_then(Value::as_f64), Some(1.));
         assert_eq!(value.field("banked").and_then(Value::as_f64), Some(3.));
         assert_eq!(value.field("reset").and_then(|r| r.field("why")).map(text).as_deref(), Some("mismatch"));
+    }
+
+    /// A Claude account with the grants claude.ai listed on 2026-12-10.
+    fn claude(eligible: bool, reason: Option<&str>) -> Json {
+        json!({
+            "id": "claude:g", "harness": "claude-code", "email": "g@example.com", "planLabel": "Team",
+            "active": true, "usageFetchedAt": 1000,
+            "usageWindows": [
+                { "label": "Session", "usedFraction": 0.57 },
+                { "label": "Week", "usedFraction": 0.57 }
+            ],
+            "claudeLimitResets": {
+                "eligible": eligible,
+                "ineligibleReason": reason,
+                "grants": if eligible { json!([
+                    { "id": "launch-2610-fable", "label": "One Fable reset", "resetsLeft": 1, "endsAt": "2027-03-09T07:59:00Z",
+                      "clears": ["five_hour", "seven_day_overage_included"], "usableNow": true, "givesBackWeekly": true },
+                    { "id": "full-reset-2611", "label": "One full limit reset (November 2026)", "resetsLeft": 2, "endsAt": "2026-12-10T22:00:00Z",
+                      "clears": ["five_hour", "seven_day", "seven_day_overage_included"], "usableNow": true },
+                    { "id": "paused", "label": "Not now", "resetsLeft": 1, "usableNow": false, "clears": ["five_hour"] }
+                ]) } else { json!([]) }
+            }
+        })
+    }
+
+    #[test]
+    fn claude_accounts_list_their_usable_limit_resets_soonest_first() {
+        let value = account_value(&claude(true, None), None, false);
+        assert_eq!(value.field("banked").and_then(Value::as_f64), Some(3.));
+        assert_eq!(ids(&value), ["full-reset-2611", "launch-2610-fable"]);
+        assert_eq!(value.field("reset_vendor").map(text).as_deref(), Some("claude"));
+        let Some(Value::List(list)) = value.field("resets") else { panic!("no resets") };
+        assert_eq!(list[0].field("refills").map(text).as_deref(), Some("week"));
+        assert_eq!(list[0].field("title").map(text).as_deref(), Some("One full limit reset (November 2026)"));
+        assert_eq!(list[1].field("refills").map(text).as_deref(), Some("fable"));
+        assert_eq!(value.field("resets_elsewhere"), None);
+
+        // One just used: one fewer of that grant until fresh usage lands.
+        let used = Reset { state: "reset", why: None, credit: "full-reset-2611".into(), at: 2000, generation: 1 };
+        let value = account_value(&claude(true, None), Some(&used), false);
+        assert_eq!(value.field("banked").and_then(Value::as_f64), Some(2.));
+        assert_eq!(ids(&value), ["full-reset-2611", "launch-2610-fable"]);
+
+        // Codex's stay Codex's.
+        assert_eq!(account_value(&codex(1000), None, false).field("reset_vendor").map(text).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_claude_login_offered_resets_only_on_claude_ai_says_so() {
+        let value = account_value(&claude(false, Some("surface")), None, false);
+        assert_eq!(value.field("resets_elsewhere").cloned(), Some(Value::Bool(true)));
+        assert_eq!(value.field("banked"), None);
+        assert_eq!(value.field("resets"), None);
+        // Not eligible for another reason: nothing at all.
+        let other = account_value(&claude(false, Some("tier")), None, false);
+        assert_eq!(other.field("resets_elsewhere"), None);
+        assert_eq!(other.field("banked"), None);
+        // And the composer's rows carry the same.
+        let rows = device_accounts_value(&[claude(true, None), claude(false, Some("surface"))], false);
+        let Some(Value::List(list)) = rows.field("claude-code") else { panic!("no claude rows") };
+        assert_eq!(list[0].field("banked").and_then(Value::as_f64), Some(3.));
+        assert_eq!(list[1].field("resets_elsewhere").cloned(), Some(Value::Bool(true)));
+    }
+
+    #[test]
+    fn claude_reset_outcomes_read_as_words() {
+        assert_eq!(claude_reset_state(Some("reset")), ("reset", None));
+        assert_eq!(claude_reset_state(Some("gone")), ("gone", None));
+        assert_eq!(claude_reset_state(Some("unconfirmed")), ("failed", Some("unconfirmed")));
+        assert_eq!(claude_reset_state(Some("not_next")), ("failed", Some("not_next")));
+        assert_eq!(claude_reset_state(Some("unavailable")), ("failed", Some("unavailable")));
+        assert_eq!(claude_reset_state(Some("elsewhere")), ("failed", Some("elsewhere")));
+        assert_eq!(claude_reset_state(None), ("failed", Some("failed")));
+        // The engine's signed-out words read as signed out.
+        assert_eq!(
+            reset_failure("Claude could not be verified for this login: it needs to be refreshed. Sign in again first."),
+            "signed_out"
+        );
+        assert_eq!(reset_failure("This Claude account is no longer saved."), "missing");
     }
 
     #[test]
