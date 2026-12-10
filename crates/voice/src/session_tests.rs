@@ -753,3 +753,46 @@ fn a_switch_lets_the_loaded_model_go_and_removing_another_keeps_it() {
     drop(worker);
     serving.join().unwrap();
 }
+
+fn bare_session() -> (SyncSender<Event>, Session) {
+    let (tx, events) = mpsc::sync_channel(4);
+    let session = Session {
+        stop: Arc::default(),
+        cancel: Cancel::new(),
+        level: Arc::default(),
+        events,
+    };
+    (tx, session)
+}
+
+#[test]
+fn a_worker_gone_without_words_is_reported_as_a_failure_once() {
+    let (tx, mut session) = bare_session();
+    tx.send(Event::Listening).unwrap();
+    drop(tx);
+    assert!(matches!(session.poll(), Some(Event::Listening)));
+    assert!(matches!(session.poll(), Some(Event::Failed(_))));
+    assert!(session.poll().is_none());
+}
+
+#[test]
+fn a_worker_gone_after_its_words_is_no_failure() {
+    let (tx, mut session) = bare_session();
+    tx.send(Event::Final("said".into())).unwrap();
+    drop(tx);
+    assert!(matches!(session.poll(), Some(Event::Final(_))));
+    assert!(session.poll().is_none());
+}
+
+#[test]
+fn fifty_seconds_of_stereo_capture_is_kept_whole() {
+    let rate = 48_000u32;
+    let audio = Audio::with_capacity(rate as usize * MAX_SECONDS);
+    let buffer = vec![0.25_f32; 480 * 2];
+    for _ in 0..(50 * rate / 480) {
+        append(&buffer, 2, rate, &audio);
+    }
+    assert_eq!(audio.samples.lock().unwrap().len(), 50 * rate as usize);
+    assert!(!audio.full.load(Ordering::Acquire));
+    assert!(audio.heard.load(Ordering::Acquire));
+}
