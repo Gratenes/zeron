@@ -1044,9 +1044,7 @@
       "signed_out": "Signed out",
       "sign_in_again": "Sign in again",
       "usage_as_of": "Usage as of {when}",
-      "usage_as_of_plan": "{plan} · Usage as of {when}",
-      "usage_credits_on": "Usage credits on",
-      "usage_credits_off": "Usage credits off"
+      "usage_as_of_plan": "{plan} · Usage as of {when}"
     },
     "command_palette": {
       "scope": {
@@ -1169,10 +1167,6 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
-    },
-    "limit_resume": {
-      "line": "Usage limit reached. This chat resumes by itself at {at}.",
-      "cancel": "Don't resume"
     }
   },
   "settings": {

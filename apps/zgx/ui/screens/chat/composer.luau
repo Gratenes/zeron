@@ -15,7 +15,6 @@ local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local cloud = require("@account/cloud")
 local LinkNotice = require("@app/screens/chat/link_notice")
-local LimitResume = require("@app/screens/chat/limit_resume")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
 local CloudMachine = require("@app/screens/chat/cloud_machine")
@@ -633,11 +632,6 @@ local function Composer(): Node
 		if s and s.notice then
 			return s.notice
 		end
-		-- A turn a usage limit stopped, resuming by itself at the reset.
-		local resume = if s then LimitResume.notice(s) else nil
-		if resume then
-			return resume
-		end
 		local host_unreachable, host = false, nil
 		if s and s.device and s.device ~= sessions.here:get() then
 			for _, d in sessions.devices:get() or {} do
@@ -655,15 +649,6 @@ local function Composer(): Node
 			host = host,
 			intent = intent,
 		}
-	end)
-
-	-- Whether the open chat's stopped turn waits for a reset: asked again
-	-- whenever the chat changes (a turn's end sets or clears it).
-	ui.effect(function()
-		local s = open()
-		if s then
-			LimitResume.watch(s)
-		end
 	end)
 
 	local looked_up = ui.state("chat_catalog_asked", false)
@@ -1338,11 +1323,7 @@ local function Composer(): Node
 			on_dismiss_notice = function()
 				own_notice:set(nil)
 			end,
-			on_notice_action = function()
-				if not LimitResume.cancel_if(notice:peek(), open()) and machine.wake then
-					machine.wake()
-				end
-			end,
+			on_notice_action = machine.wake,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,

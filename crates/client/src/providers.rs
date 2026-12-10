@@ -410,7 +410,6 @@ fn demo_accounts() -> AgentAccountsSnapshot {
         active: false,
         usage_windows: usage(id),
         codex_reset_credits: None,
-        usage_credits: None,
         usage_fetched_at: None,
         usage_error: None,
         needs_signin: false,

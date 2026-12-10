@@ -81,12 +81,6 @@ do
 	stub_agents.watch_chat = function(key: string, chat: string, harness: string)
 		note(`watch_chat:{key}:{chat}:{harness}`)
 	end
-	stub_agents.watch_resume = function(key: string, chat: string)
-		note(`watch_resume:{key}:{chat}`)
-	end
-	stub_agents.cancel_resume = function(key: string, chat: string)
-		note(`cancel_resume:{key}:{chat}`)
-	end
 	stub_agents.refresh_chat = function(key: string, chat: string, harness: string)
 		note(`refresh_chat:{key}:{chat}:{harness}`)
 	end

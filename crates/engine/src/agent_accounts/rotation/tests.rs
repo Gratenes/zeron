@@ -258,7 +258,6 @@ fn exhaust(accounts: &AgentAccounts, slot: &Slot) {
                 }],
                 plan_label: None,
                 codex_reset_credits: None,
-                usage_credits: None,
             }),
             fetched_at: Some(now_ms()),
             ..Default::default()
@@ -1204,7 +1203,6 @@ fn probed(accounts: &AgentAccounts, slot: &Slot, session: f32, week: f32) {
                 ],
                 plan_label: None,
                 codex_reset_credits: None,
-                usage_credits: None,
             }),
             fetched_at: Some(now_ms()),
             checked_at: now_ms(),
@@ -1693,26 +1691,4 @@ async fn a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_ag
     accounts.list(true).await.unwrap();
     assert!(lock(&accounts.inner.usage)[&key].foreign.is_some(), "retryAt is honoured");
     assert!(skipped(&accounts));
-}
-
-
-#[tokio::test]
-async fn a_limited_chat_can_run_again_at_the_earliest_reset_of_its_accounts() {
-    let tmp = tempfile::tempdir().unwrap();
-    let accounts = accounts_at(tmp.path());
-    let ids = claude_accounts(&accounts, 2);
-    accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
-    let soon = chrono::Utc::now() + chrono::Duration::hours(1);
-    let later = chrono::Utc::now() + chrono::Duration::hours(30);
-    accounts.report_limit_window(HarnessId::ClaudeCode, &ids[0], Some(later), Some("Week"));
-    accounts.report_limit_window(HarnessId::ClaudeCode, &ids[1], Some(soon), Some("Session"));
-    let at = accounts
-        .limit_lifts_at(HarnessId::ClaudeCode, "c", &format!("login:{}", ids[0]))
-        .await;
-    assert_eq!(at, Some(soon.timestamp_millis()), "the soonest of its accounts");
-    // One with room: now.
-    accounts.clear_limits();
-    let now = now_ms();
-    let at = accounts.limit_lifts_at(HarnessId::ClaudeCode, "c", "live").await.unwrap();
-    assert!(at >= now && at < now + 5_000);
 }

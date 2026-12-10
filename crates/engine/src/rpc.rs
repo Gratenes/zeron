@@ -589,12 +589,6 @@ struct AgentAccountParams {
 /// `PinChatAccount` / `GetChatAccountPin`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LimitResumeParams {
-    chat_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ChatAccountPinParams {
     chat_id: String,
     harness: HarnessId,
@@ -2928,8 +2922,6 @@ fn forwardable(method: &str) -> bool {
             | methods::ACTIVATE_AGENT_ACCOUNT
             | methods::PIN_CHAT_ACCOUNT
             | methods::GET_CHAT_ACCOUNT_PIN
-            | methods::GET_LIMIT_RESUME
-            | methods::CANCEL_LIMIT_RESUME
             | methods::FORGET_AGENT_ACCOUNT
             | methods::SET_AGENT_ACCOUNT_ROTATION
             | methods::RENAME_AGENT_ACCOUNT
@@ -6150,14 +6142,6 @@ impl RpcService for EngineRpc {
                 let p: ChatAccountPinParams = parse_params(params)?;
                 RpcReply::value(&self.agent_accounts.chat_account_pin(p.harness, &p.chat_id))
             }
-            methods::GET_LIMIT_RESUME => {
-                let p: LimitResumeParams = parse_params(params)?;
-                RpcReply::value(&serde_json::json!({ "atMs": self.sessions.limit_resume_at(&p.chat_id) }))
-            }
-            methods::CANCEL_LIMIT_RESUME => {
-                let p: LimitResumeParams = parse_params(params)?;
-                RpcReply::value(&serde_json::json!({ "cancelled": self.sessions.cancel_limit_resume(&p.chat_id) }))
-            }
             methods::FORGET_AGENT_ACCOUNT => {
                 self.voice.retire();
                 let p: AgentAccountParams = parse_params(params)?;
@@ -7230,8 +7214,6 @@ mod tests {
         assert!(forwardable(methods::ACTIVATE_AGENT_ACCOUNT));
         assert!(forwardable(methods::PIN_CHAT_ACCOUNT));
         assert!(forwardable(methods::GET_CHAT_ACCOUNT_PIN));
-        assert!(forwardable(methods::GET_LIMIT_RESUME));
-        assert!(forwardable(methods::CANCEL_LIMIT_RESUME));
         // A chat's account is the person's to pick, never an agent's.
         assert!(!zeron_rpc::agent_allowed(methods::PIN_CHAT_ACCOUNT));
         // A key's name is no secret: renamed wherever the key lives.

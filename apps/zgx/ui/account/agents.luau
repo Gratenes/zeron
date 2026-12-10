@@ -139,21 +139,6 @@ end
 -- pins, so the composer chooses for the device.
 M.chat_pins = ui.shared("agents.chat_pins", {} :: { [string]: { [string]: { account: string?, by_user: boolean } } })
 
--- When each chat's turn a usage limit stopped resumes by itself (epoch ms),
--- by device ("": this one's) then chat. None: it won't (or not asked yet).
-M.limit_resumes = ui.shared("agents.limit_resumes", {} :: { [string]: { [string]: number } })
-
--- Whether a chat's stopped turn resumes by itself, asked again (a turn's end
--- sets or clears it).
-function M.watch_resume(key: string, chat: string)
-	pcall(ui.invoke, "agents.watch_resume", { device = key, chat = chat })
-end
-
--- It won't: the stopped turn stays as it ended.
-function M.cancel_resume(key: string, chat: string)
-	pcall(ui.invoke, "agents.cancel_resume", { device = key, chat = chat })
-end
-
 -- A chat's pin, on first sight (a composer in it).
 function M.watch_chat(key: string, chat: string, harness: string)
 	pcall(ui.invoke, "agents.watch_chat", { device = key, chat = chat, harness = harness })

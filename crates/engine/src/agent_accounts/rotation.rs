@@ -1195,22 +1195,6 @@ impl AgentAccounts {
         state.limited_windows.clear();
     }
 
-    /// [`Self::limited_view`] with the rotation state already held.
-    pub(super) fn limited_view_locked(
-        &self,
-        state: &RotationState,
-        harness: HarnessId,
-        account_id: &str,
-    ) -> Option<(i64, Option<String>)> {
-        let until = state.limited_until(harness, account_id, now_ms())?;
-        let window = state
-            .limited_windows
-            .get(&harness)
-            .and_then(|w| w.get(account_id))
-            .cloned();
-        Some((until, window))
-    }
-
     /// Until when a limit reply has `account_id` full, and which window it
     /// named (`None` window: the account as a whole).
     pub(super) fn limited_view(

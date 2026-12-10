@@ -554,15 +554,11 @@ impl AgentAccounts {
             .usage
             .as_ref()
             .and_then(|u| u.codex_reset_credits.clone());
-        // Rate-limit headers say nothing of usage credits: the last reading
-        // stands.
-        let usage_credits = entry.usage.as_ref().and_then(|u| u.usage_credits);
         entry.record(
             Ok(UsageSnapshot {
                 windows,
                 plan_label,
                 codex_reset_credits,
-                usage_credits,
             }),
             credentials_fingerprint(&slot.credentials),
             now_ms(),

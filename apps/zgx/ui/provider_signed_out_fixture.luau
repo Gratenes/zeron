@@ -58,13 +58,9 @@ local function agent(id: string, name: string, mark: string, accounts: { any }):
 	}
 end
 
--- (Its org has usage credits off: shown, never changed.)
-local live_claude = account("cl1", "live@example.com", "Max", nil, true, false)
-live_claude.usage_credits = false
-
 local model: { any } = {
 	agent("claude-code", "Claude Code", "claude", {
-		live_claude,
+		account("cl1", "live@example.com", "Max", nil, true, false),
 		account("cl2", "dead@example.com", "Max", nil, false, true),
 		-- Rate-limited, not dead: its meters are the last reading, two hours old.
 		stale_account("cl3", "limited@example.com", "Max"),

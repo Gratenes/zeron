@@ -1379,11 +1379,6 @@ pub struct AgentAccount {
     pub needs_signin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_reset_credits: Option<CodexResetCredits>,
-    /// Claude: whether the account's usage credits (paid extra usage past
-    /// the plan's limits; an org admin's setting on Team plans) are on.
-    /// Information only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_credits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

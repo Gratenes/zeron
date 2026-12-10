@@ -351,7 +351,6 @@ impl EngineCore {
             doc_host.boot_recovery_finished();
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
-        sessions.enable_limit_resumes(data_dir.join("limit-resumes.json"));
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
         doc_host.set_repos(repos.clone());

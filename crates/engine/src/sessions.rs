@@ -402,9 +402,6 @@ struct Inner {
     revivals_starting: Mutex<std::collections::HashSet<String>>,
     cancelled_sends: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     user_stops: Mutex<HashMap<String, u64>>,
-    /// Turns a usage limit stopped, waiting to resume at its reset (see
-    /// [`limit_resume`]). Unset until the engine names where to keep them.
-    limit_resumes: OnceLock<limit_resume::LimitResumes>,
     ipc_port: std::sync::atomic::AtomicU16,
     ipc_ready: tokio::sync::Notify,
     ipc_expected: std::sync::atomic::AtomicBool,
@@ -588,7 +585,6 @@ pub type TurnListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 #[path = "warm_start.rs"]
 mod warm_start;
 mod watchdog;
-mod limit_resume;
 pub use watchdog::{RunInfo, RunReport, STALL_NOTE, StatusInfo};
 pub use warm_start::WarmOutcome;
 
@@ -673,7 +669,6 @@ impl SessionsEngine {
                 revivals_starting: Mutex::new(std::collections::HashSet::new()),
                 cancelled_sends: Mutex::new(HashMap::new()),
                 user_stops: Mutex::new(HashMap::new()),
-                limit_resumes: OnceLock::new(),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 ipc_expected: std::sync::atomic::AtomicBool::new(
                     IPC_EXPECTED.load(std::sync::atomic::Ordering::Acquire),
@@ -918,85 +913,6 @@ impl SessionsEngine {
 
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
         let _ = self.inner.scratch_root.set(root);
-    }
-
-    /// Keeps turns waiting for a usage limit to reset in `file`, and arms
-    /// the ones a previous run of the engine left (a due one resumes at once).
-    pub(crate) fn enable_limit_resumes(&self, file: std::path::PathBuf) {
-        if self
-            .inner
-            .limit_resumes
-            .set(limit_resume::LimitResumes::load(file))
-            .is_err()
-        {
-            return;
-        }
-        for (chat, resume) in self.inner.limit_resumes.get().map(|r| r.all()).unwrap_or_default() {
-            self.arm_limit_resume(chat, resume.at_ms);
-        }
-    }
-
-    /// When `chat`'s stopped turn resumes (epoch ms), if one is waiting.
-    pub fn limit_resume_at(&self, chat: &str) -> Option<i64> {
-        self.inner.limit_resumes.get()?.get(chat).map(|r| r.at_ms)
-    }
-
-    /// Takes back `chat`'s waiting resume (the limit card's cancel, a new
-    /// message, a Stop). Whether one was waiting.
-    pub fn cancel_limit_resume(&self, chat: &str) -> bool {
-        let taken = self
-            .inner
-            .limit_resumes
-            .get()
-            .and_then(|r| r.cancel(chat))
-            .is_some();
-        if taken {
-            tracing::info!(%chat, "a turn waiting for its usage limit to reset won't resume");
-        }
-        taken
-    }
-
-    /// Runs `chat`'s waiting turn at `at_ms`, if it is still the one waiting
-    /// then (a newer stop or a cancel since leaves it to its own timer).
-    fn arm_limit_resume(&self, chat: String, at_ms: i64) {
-        let engine = SessionsEngine { inner: self.inner.clone() };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        runtime.spawn(async move {
-            let wait = (at_ms - chrono::Utc::now().timestamp_millis()).max(0) as u64;
-            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-            let now = chrono::Utc::now().timestamp_millis();
-            let Some(resume) = engine
-                .inner
-                .limit_resumes
-                .get()
-                .and_then(|r| r.take_due(&chat, at_ms, now))
-            else {
-                return;
-            };
-            if lock(&engine.inner.runs).contains_key(&chat) {
-                tracing::info!(%chat, "a chat waiting for its usage limit runs already; not resuming it");
-                return;
-            }
-            tracing::info!(%chat, reason = %resume.reason, "the usage limit has reset; resuming the stopped turn");
-            let stops_seen = engine.inner.user_stop_count(&chat);
-            if let Err(err) = engine
-                .dispatch_with(
-                    &chat,
-                    resume.harness,
-                    resume.request,
-                    Some(resume.message_id),
-                    true,
-                    0,
-                    Some(stops_seen),
-                )
-                .await
-            {
-                tracing::error!(%chat, error = %err, "resuming the turn after its usage limit failed");
-                engine.inner.set_status(&chat, SessionStatus::Errored, false);
-            }
-        });
     }
 
     pub fn set_generated_images(
@@ -1523,8 +1439,6 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
-        // A new turn takes back one waiting for a usage limit to reset.
-        self.cancel_limit_resume(chat_id);
         self.dispatch_with(chat_id, harness_id, request, message_id, false, 0, None)
             .await
     }
@@ -2562,7 +2476,6 @@ impl SessionsEngine {
     }
 
     fn note_user_stop(&self, chat_id: &str) {
-        self.cancel_limit_resume(chat_id);
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
             .or_default() += 1;
@@ -8133,43 +8046,6 @@ async fn drive_run(
                 });
                 return;
             }
-            // No account has room: the turn waits for the earliest reset the
-            // accounts know of, and resumes by itself then (see
-            // `limit_resume`). A cap only a person can lift isn't waited out.
-            if !moved
-                && !interrupted
-                && limit_resume::resumable(&limit)
-                && let Some(resumes) = inner.limit_resumes.get()
-                && let Some(lifts_at) = inner
-                    .registry
-                    .limit_lifts_at(harness_id, &chat_id, &started_with)
-                    .await
-                && let Some(mut retry) = retry_request.clone()
-            {
-                if resume_state.idle || dones_seen > 0 || self_continued_turn || !folded.is_empty() {
-                    retry.prompt = limit_resume::LIMIT_RESUME_PROMPT.into();
-                }
-                let message_id = if resume_state.idle {
-                    latest_user_entry_id(&doc.read_entries().unwrap_or_default())
-                        .unwrap_or_else(|| resume_state.user_message_id.clone())
-                } else {
-                    resume_state.user_message_id.clone()
-                };
-                let at_ms = lifts_at.max(chrono::Utc::now().timestamp_millis()) + limit_resume::RESUME_MARGIN_MS;
-                resumes.schedule(
-                    &chat_id,
-                    limit_resume::PendingResume {
-                        harness: harness_id,
-                        at_ms,
-                        message_id,
-                        request: retry,
-                        reason: limit.clone(),
-                    },
-                );
-                tracing::warn!(chat = %chat_id, at_ms,
-                    "no account has room; the turn resumes by itself when its usage limit resets");
-                SessionsEngine { inner: inner.clone() }.arm_limit_resume(chat_id.clone(), at_ms);
-            }
         }
         if matches!(event, AgentEvent::Done { .. }) {
             saw_limit_error = None;
@@ -10008,8 +9884,6 @@ mod tests {
     struct LimitFixture {
         runs: Arc<std::sync::atomic::AtomicUsize>,
         prompts: Arc<std::sync::Mutex<Vec<String>>>,
-        /// The limit reply that stops its first run.
-        reply: &'static str,
     }
     const LIMIT_REPLY: &str = "You've hit your 5-hour limit · resets 5am (UTC)";
     #[async_trait::async_trait]
@@ -10053,7 +9927,7 @@ mod tests {
             };
             let rest = if attempt == 0 {
                 vec![
-                    AgentEvent::Error { message: self.reply.into() },
+                    AgentEvent::Error { message: LIMIT_REPLY.into() },
                     AgentEvent::Done {
                         status: zeron_proto::DoneStatus::Errored,
                         result: None,
@@ -10080,8 +9954,6 @@ mod tests {
     struct LimitEnvironment {
         room_elsewhere: bool,
         told: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
-        /// When the accounts say the limit lifts, from now (ms).
-        lifts_in_ms: Option<i64>,
     }
     #[async_trait::async_trait]
     impl crate::registry::RunEnvironment for LimitEnvironment {
@@ -10103,9 +9975,6 @@ mod tests {
                 .push((chat_id.into(), credential.into(), message.into()));
             self.room_elsewhere
         }
-        async fn limit_lifts_at(&self, _harness: HarnessId, _chat_id: &str, _credential: &str) -> Option<i64> {
-            self.lifts_in_ms.map(|ms| chrono::Utc::now().timestamp_millis() + ms)
-        }
     }
 
     /// Dispatches a run its account's limit reply stops; how many runs it
@@ -10125,8 +9994,8 @@ mod tests {
             async move {
                 let temp = tempfile::tempdir().unwrap();
                 let registry = crate::HarnessRegistry::new();
-                registry.register(Arc::new(LimitFixture { runs, prompts, reply: LIMIT_REPLY }));
-                registry.set_run_environment(Arc::new(LimitEnvironment { room_elsewhere, told, lifts_in_ms: None }));
+                registry.register(Arc::new(LimitFixture { runs, prompts }));
+                registry.set_run_environment(Arc::new(LimitEnvironment { room_elsewhere, told }));
                 let core = crate::EngineCore::assemble_with_profile(
                     crate::EngineProfile::local(temp.path()).unwrap(),
                     Arc::new(registry),
@@ -10159,105 +10028,6 @@ mod tests {
         let told = told.lock().unwrap().clone();
         let prompts = prompts.lock().unwrap().clone();
         (runs, told, prompts)
-    }
-
-    /// A run a limit reply stops while no account has room, the accounts
-    /// saying the limit lifts in `lifts_in_ms`; with `then`, what happens in
-    /// the chat meanwhile. How many runs, the prompts, and when the engine
-    /// said it resumes (asked right after the stop).
-    fn waiting_for_reset(
-        reply: &'static str,
-        lifts_in_ms: Option<i64>,
-        then: Option<&'static str>,
-    ) -> (usize, Vec<String>, Option<i64>) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let asked = runtime.block_on({
-            let (runs, prompts, told) = (runs.clone(), prompts.clone(), told.clone());
-            async move {
-                let temp = tempfile::tempdir().unwrap();
-                let registry = crate::HarnessRegistry::new();
-                registry.register(Arc::new(LimitFixture { runs: runs.clone(), prompts, reply }));
-                registry.set_run_environment(Arc::new(LimitEnvironment {
-                    room_elsewhere: false,
-                    told: told.clone(),
-                    lifts_in_ms,
-                }));
-                let core = crate::EngineCore::assemble_with_profile(
-                    crate::EngineProfile::local(temp.path()).unwrap(),
-                    Arc::new(registry),
-                    HarnessId::ClaudeCode,
-                    None,
-                )
-                .unwrap();
-                core.workspace
-                    .create_chat("c1", None, Some(&core.device_id), None, None)
-                    .unwrap();
-                core.sessions
-                    .dispatch("c1", HarnessId::ClaudeCode, request(), None)
-                    .await
-                    .unwrap();
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    while told.lock().unwrap().is_empty() {
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                })
-                .await;
-                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-                let asked = core.sessions.limit_resume_at("c1");
-                match then {
-                    Some("stop") => core.sessions.note_user_stop("c1"),
-                    Some("cancel") => {
-                        assert!(core.sessions.cancel_limit_resume("c1"));
-                    }
-                    _ => {}
-                }
-                // Past the reset, with time for the resumed run to start.
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    (lifts_in_ms.unwrap_or(0).max(0) + 600) as u64,
-                ))
-                .await;
-                asked
-            }
-        });
-        runtime.shutdown_background();
-        let runs = runs.load(std::sync::atomic::Ordering::SeqCst);
-        let prompts = prompts.lock().unwrap().clone();
-        (runs, prompts, asked)
-    }
-
-    #[test]
-    fn a_limited_turn_with_no_account_left_resumes_by_itself_at_the_reset() {
-        let before = chrono::Utc::now().timestamp_millis();
-        let (runs, prompts, asked) = waiting_for_reset(LIMIT_REPLY, Some(300), None);
-        let at = asked.expect("the limit card can say when it resumes");
-        assert!(at >= before + 300, "at the reset the accounts named");
-        assert_eq!(runs, 2, "resumed once, by itself");
-        assert_eq!(prompts[1], limit_resume::LIMIT_RESUME_PROMPT);
-    }
-
-    #[test]
-    fn a_stop_or_a_cancel_meanwhile_takes_the_resume_back() {
-        for then in ["stop", "cancel"] {
-            let (runs, _, asked) = waiting_for_reset(LIMIT_REPLY, Some(300), Some(then));
-            assert!(asked.is_some(), "{then}");
-            assert_eq!(runs, 1, "{then}: never resumed");
-        }
-    }
-
-    #[test]
-    fn a_cap_only_a_person_lifts_or_an_unknown_reset_is_not_waited_out() {
-        let (runs, _, asked) =
-            waiting_for_reset("You've hit your channel's monthly spend limit.", Some(100), None);
-        assert_eq!((runs, asked), (1, None), "a spend limit doesn't reset by itself");
-        let (runs, _, asked) = waiting_for_reset(LIMIT_REPLY, None, None);
-        assert_eq!((runs, asked), (1, None), "no reset known: nothing scheduled");
     }
 
     #[test]

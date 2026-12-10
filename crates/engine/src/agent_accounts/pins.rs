@@ -470,10 +470,6 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         self.0.note_run_limited(harness, chat_id, credential, message).await
     }
 
-    async fn limit_lifts_at(&self, harness: HarnessId, chat_id: &str, credential: &str) -> Option<i64> {
-        self.0.limit_lifts_at(harness, chat_id, credential).await
-    }
-
     async fn record_usage(
         &self,
         harness: HarnessId,
