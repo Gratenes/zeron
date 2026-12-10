@@ -27,8 +27,18 @@ end
 local function say(body: string?)
 	toast.show { title = ui.t("chat.dictation.failed"):get(), body = body, tone = "warning" }
 end
-local function op(name: string)
-	ui.call("dictation.call", { op = name }):after(function() end, function() end)
+local function op(name: string, why: string?)
+	ui.call("dictation.call", { op = name, why = why }):after(function() end, function() end)
+end
+local WHY = {
+	left = "chat.dictation.dropped_left",
+	window = "chat.dictation.dropped_window",
+	moved = "chat.dictation.dropped_moved",
+	interrupted = "chat.dictation.dropped_interrupted",
+	no_draft = "chat.dictation.dropped_no_draft",
+}
+local function dropped(why: string)
+	say(ui.t(WHY[why] or WHY.interrupted):get())
 end
 
 local binding: any = nil
@@ -41,10 +51,18 @@ local function valid(p: any): boolean
 	if p.text ~= "" and binding.value:peek() == "" then return false end
 	return binding.editor:peek() ~= nil
 end
-function M.cancel()
+function M.cancel(why: any)
+	local reason: string? = if type(why) == "string" then why else nil
 	local capturing = pending ~= nil or M.active:peek()
 	pending = nil
-	if capturing then op("cancel") end
+	if capturing then
+		op("cancel", reason)
+		if reason then dropped(reason) end
+	end
+end
+local function refuse()
+	op("cancel", "no_draft")
+	dropped("no_draft")
 end
 function M.begin(serial: number, target: string?)
 	if target then
@@ -54,22 +72,22 @@ function M.begin(serial: number, target: string?)
 		end
 	end
 	pending = nil
-	if binding == nil or binding.blocked() then op("cancel") return end
+	if binding == nil or binding.blocked() then refuse() return end
 	local el = binding.editor:peek()
-	if el == nil then op("cancel") return end
+	if el == nil then refuse() return end
 	local a, b = el:selection_bytes()
-	if a == nil or b == nil then op("cancel") return end
+	if a == nil or b == nil then refuse() return end
 	el:focus()
 	pending = { serial = serial, since = ui.now(), binding = binding, key = binding.key(), text = binding.value:peek(), a = a, b = b, send = false }
 	ui.invoke("dictation.guard", { target = binding.id })
 end
 function M.before_send(target: string?): boolean
 	if pending and target and pending.binding.id ~= target then
-		M.cancel()
+		M.cancel("moved")
 		return false
 	end
 	if pending and M.active:peek() then
-		if not valid(pending) then M.cancel() return true end
+		if not valid(pending) then M.cancel("moved") return true end
 		pending.send = true
 		op("stop")
 		return true
@@ -103,6 +121,7 @@ local function finish()
 	from_shortcut:set(false)
 	if starting or M.active:peek() then
 		local tap = ui.now() - since < TAP
+		if tap then pending = nil end
 		op(if tap then "cancel" else "stop")
 		if tap and not M.state:peek().asking then toast.show { title = ui.t("chat.dictation.hold_hint"):get() } end
 	end
@@ -118,7 +137,11 @@ local function start(combo: string?, target: string?)
 	ui.call("dictation.call", { op = "start", device = if device == "system" then nil else device, model = prefs.dictation_model:peek(), hold = combo, target = target }):after(function(r: any)
 		starting = false
 		M.begin(r.serial, target)
-		if not held then op(if ui.now() - since < TAP then "cancel" else "stop") end
+		if not held then
+			local tap = ui.now() - since < TAP
+			if tap then pending = nil end
+			op(if tap then "cancel" else "stop")
+		end
 	end, function(err: any)
 		starting, held = false, false
 		from_shortcut:set(false)
@@ -181,9 +204,9 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
 			return ui.t(if p == "finalizing" or p == "late" then "chat.dictation.transcribing" elseif p == "starting" then "chat.dictation.starting" else "ds.composer.listening"):get()
 		end,
 		cancel = M.cancel,
-		on_change = function() if pending and not valid(pending) then M.cancel() end end,
-		on_caret = function() if pending and not valid(pending) then M.cancel() end end,
-		on_blur = function() if not send_pressed and pending then M.cancel() end end,
+		on_change = function() if pending and not valid(pending) then M.cancel("moved") end end,
+		on_caret = function() if pending and not valid(pending) then M.cancel("moved") end end,
+		on_blur = function() if not send_pressed and pending then M.cancel("left") end end,
 		on_send_press = function()
 			send_pressed = true
 			ui.after(0, function() send_pressed = false end)
@@ -206,7 +229,7 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
 	}
 	own.on_focus = function()
 		if binding ~= own then
-			if pending then M.cancel() end
+			if pending then M.cancel("left") end
 			binding = own
 		end
 	end
@@ -216,17 +239,17 @@ function M.bind(value: any, key: () -> string, blocked: () -> boolean, id: strin
 		value:len()
 		key()
 		local no = blocked()
-		if pending and pending.binding == own and (no or not valid(pending)) then M.cancel() end
+		if pending and pending.binding == own and (no or not valid(pending)) then M.cancel("moved") end
 	end)
 	ui.effect(function()
-		if ui.window.active:get() == false and pending then M.cancel() end
+		if ui.window.active:get() == false and pending then M.cancel("window") end
 	end)
 	ui.on_cleanup(function()
 		local at = table.find(bindings, own)
 		if at then table.remove(bindings, at) end
 		if binding == own then
 			binding = nil
-			M.cancel()
+			M.cancel("moved")
 		end
 	end)
 	return own
@@ -257,7 +280,11 @@ local function land(p: any, text: string)
 	end
 	local ok = valid(p)
 	pending = nil
-	if not ok then op("cancel") return end
+	if not ok then
+		op("cancel", "moved")
+		dropped("moved")
+		return
+	end
 	if not string.find(text, "%S") then
 		toast.show { title = ui.t("chat.dictation.no_speech"):get(), tone = "warning" }
 		op("cancel")
@@ -286,7 +313,7 @@ ui.effect(function()
 	local s = M.state:get()
 	local p = pending
 	if p == nil then return end
-	if s.serial ~= p.serial then M.cancel() return end
+	if s.serial ~= p.serial then M.cancel("interrupted") return end
 	if s.phase == "final" then
 		land(p, s.text or "")
 	elseif s.phase == "late" then
@@ -296,7 +323,7 @@ ui.effect(function()
 		end
 	elseif s.phase == "failed" or s.phase == "cancelled" then
 		pending = nil
-		if s.phase == "failed" then say(s.error) end
+		if s.phase == "failed" then say(s.error) else dropped("interrupted") end
 	end
 end)
 return M

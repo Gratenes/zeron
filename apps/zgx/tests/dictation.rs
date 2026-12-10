@@ -456,3 +456,55 @@ fn dictation_send_from_a_typed_draft_sends_the_words_spaced_after_it() {
     command(&mut a, "final");
     assert_eq!(state(&a, "dictation_sent"), "draft 你好 🌎");
 }
+
+fn toasts(a: &TestApp) -> String {
+    format!(
+        "{:?}",
+        a.host
+            .states()
+            .into_iter()
+            .find(|(k, _)| k.ends_with("ds_toasts"))
+    )
+}
+#[test]
+fn dictation_dropped_without_being_asked_always_says_so() {
+    for (cause, why) in [
+        ("move", "another draft"),
+        ("leave", "left the message box"),
+        ("host_cancel", "interrupted"),
+    ] {
+        let mut a = app();
+        a.type_text("role:textbox \"Message\"", "draft");
+        a.frames(3);
+        command(&mut a, "begin");
+        if cause == "leave" {
+            a.click("role:button \"Model\"");
+            a.frames(3);
+        } else {
+            command(&mut a, cause);
+        }
+        command(&mut a, "final");
+        assert_eq!(state(&a, "dictation_draft"), "draft", "{cause}");
+        let told = toasts(&a);
+        assert!(told.contains("Dictation stopped"), "{cause}: {told}");
+        assert!(told.contains(why), "{cause}: {told}");
+    }
+}
+#[test]
+fn dictation_cancelled_by_the_person_says_nothing() {
+    for how in ["command", "Escape"] {
+        let mut a = app();
+        a.type_text("role:textbox \"Message\"", "draft");
+        a.frames(3);
+        command(&mut a, "begin");
+        if how == "Escape" {
+            a.keys("Escape");
+            a.frames(3);
+        } else {
+            command(&mut a, "cancel");
+        }
+        command(&mut a, "host_cancel");
+        assert_eq!(state(&a, "dictation_draft"), "draft", "{how}");
+        assert!(!toasts(&a).contains("Dictation stopped"), "{how}: {}", toasts(&a));
+    }
+}

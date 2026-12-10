@@ -17,7 +17,8 @@ end }
 ui.command { id = "final", run = function() D.state:set({ serial = serial, phase = "final", text = "你好 🌎" }) end }
 ui.command { id = "empty", run = function() D.state:set({ serial = serial, phase = "final", text = " " }) end }
 ui.command { id = "send_other", run = function() D.before_send("another-composer") end }
-ui.command { id = "cancel", run = D.cancel }
+ui.command { id = "cancel", run = function() D.cancel() end }
+ui.command { id = "host_cancel", run = function() D.state:set({ serial = serial, phase = "cancelled" }) end }
 ui.command { id = "move", run = function() key:set("two") end }
 ui.command { id = "listen", run = function() D.state:set({ serial = serial, phase = "listening", target = "main" }) end }
 ui.command { id = "levels", run = function() D.levels:set({ 1, 0.5, 0 }) end }

@@ -3310,7 +3310,12 @@
       "late": "Still transcribing",
       "late_body": "The words land in your draft when they're ready. Escape stops it.",
       "transcribing": "Transcribing…",
-      "starting": "Starting…"
+      "starting": "Starting…",
+      "dropped_left": "You left the message box while it was listening, so the recording was dropped. Your draft is unchanged.",
+      "dropped_window": "Zeron's window lost focus while it was listening, so the recording was dropped. Your draft is unchanged.",
+      "dropped_moved": "The recording belonged to another draft (another chat, a question waiting, or the draft sent or cleared), so it was dropped.",
+      "dropped_interrupted": "Dictation was interrupted before any words came back. Your draft is unchanged.",
+      "dropped_no_draft": "Click in the message box, then dictate. Nothing was recorded."
     },
     "cloud_machine": {
       "specs": "{vcpu} vCPU · {memory} GB memory · {disk} GB disk",
