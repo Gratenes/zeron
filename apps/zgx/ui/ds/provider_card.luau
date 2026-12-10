@@ -49,6 +49,9 @@ export type Account = {
 	key: boolean?,
 	credit_meter: boolean?,
 	provider: string?,
+	-- Claude: whether its usage credits (paid extra usage past the limits)
+	-- are on. Information only: nothing here turns them on.
+	usage_credits: boolean?,
 }
 
 export type AccountGroup = {
@@ -367,16 +370,25 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 	end
 	-- (Meters a failed re-check left, old: dated after whatever the line
 	-- already says. A dead login's are dated in `base`.)
+	-- (Claude's usage credits, on or off, after whatever the line says.)
+	local function with_credits(text: string): string
+		local a = row:get()
+		if a.usage_credits == nil then
+			return text
+		end
+		local said = locale.s(if a.usage_credits then "ds.provider_card.usage_credits_on" else "ds.provider_card.usage_credits_off")
+		return if text ~= "" then `{text} · {said}` else said
+	end
 	local function detail(): string
 		local a = row:get()
 		local text = base()
 		if a.as_of and not a.needs_signin then
 			local when = locale.ago(os.time() - a.as_of)
-			return if text ~= ""
+			return with_credits(if text ~= ""
 				then locale.s("ds.provider_card.usage_as_of_plan", { plan = text, when = when })
-				else locale.s("ds.provider_card.usage_as_of", { when = when })
+				else locale.s("ds.provider_card.usage_as_of", { when = when }))
 		end
-		return text
+		return with_credits(text)
 	end
 	-- Both windows' resets, over the meters (the shipping app's tooltip).
 	local function resets(): string?

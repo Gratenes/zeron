@@ -94,3 +94,13 @@ test("for an agent with a login per provider it signs in that provider", functio
 	app:frames(5)
 	expect(calls(app)).to_be("sign_in_to:pi:anthropic")
 end)
+
+test("a Claude login says whether its usage credits are on, and offers nothing to change them", function()
+	local app = open()
+	local live = between(app, "live@example.com", "dead@example.com")
+	local dead = between(app, "dead@example.com", "limited@example.com")
+	expect(string.find(live, "Usage credits off", 1, true) ~= nil).to_be(true)
+	-- (A row whose usage reply said nothing of them says nothing.)
+	expect(string.find(dead, "Usage credits", 1, true) == nil).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Turn on usage credits"`)).to_be(false)
+end)

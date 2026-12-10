@@ -66,6 +66,12 @@
 //!                                  mismatch, signed_out, missing, busy,
 //!                                  cancelled or failed
 //!   agents.dismiss_reset(account) (an action) forgets its last word
+//!   agents.watch_resume({ device, chat }) whether a turn a usage limit
+//!                                  stopped resumes by itself, and when
+//!                                  (`GetLimitResume`): lands in
+//!                                  `agents.limit_resumes`
+//!   agents.cancel_resume({ device, chat }) (an action) it won't
+//!                                  (`CancelLimitResume`)
 //!   agents.watch_chat({ device, chat, harness }) a chat's account pin, on first
 //!                                  sight (`GetChatAccountPin`): lands in `agents.chat_pins`
 //!   agents.refresh_chat({ device, chat, harness }) (an action) it again
@@ -160,6 +166,10 @@ struct Agents {
     chat_pins: RefCell<BTreeMap<String, BTreeMap<String, ChatPin>>>,
     chat_pins_asked: RefCell<std::collections::HashSet<(String, String)>>,
     chat_pins_shared: RefCell<Vec<Shared>>,
+    /// When each chat's turn a usage limit stopped resumes by itself (epoch
+    /// ms), by device id then chat (`agents.limit_resumes`).
+    limit_resumes: RefCell<BTreeMap<String, BTreeMap<String, i64>>>,
+    limit_resumes_shared: RefCell<Vec<Shared>>,
     installing: RefCell<Vec<String>>,
     logins: RefCell<HashMap<String, Login>>,
     sign_ins: RefCell<HashMap<String, SignIn>>,
@@ -262,6 +272,10 @@ pub fn install(host: &ScriptHost) {
     agents.shared.borrow_mut().push(host.shared("agents", agents.value()));
     agents.device_shared.borrow_mut().push(host.shared("agents.on_device", agents.device_value()));
     agents.chat_pins_shared.borrow_mut().push(host.shared("agents.chat_pins", agents.chat_pins_value()));
+    agents
+        .limit_resumes_shared
+        .borrow_mut()
+        .push(host.shared("agents.limit_resumes", agents.limit_resumes_value()));
     // (What never changes: each per-provider agent's sign-ins.)
     LOGINS_SHARED.with(|shared| shared.borrow_mut().push(host.shared("agents.logins", logins_value())));
     ICONS_SHARED.with(|shared| shared.borrow_mut().push(host.shared("agent_icons", icons_value())));
@@ -330,6 +344,16 @@ pub fn install(host: &ScriptHost) {
     host.action("agents.watch_device", move |key| a.watch_device(text(&key)));
     let a = agents.clone();
     host.action("agents.refresh_device", move |key| a.load_device(text(&key), true));
+    let a = agents.clone();
+    host.action("agents.watch_resume", move |args| {
+        let (key, chat, _) = chat_args(&args);
+        a.watch_resume(key, chat);
+    });
+    let a = agents.clone();
+    host.action("agents.cancel_resume", move |args| {
+        let (key, chat, _) = chat_args(&args);
+        a.cancel_resume(key, chat);
+    });
     let a = agents.clone();
     host.action("agents.watch_chat", move |args| {
         let (key, chat, harness) = chat_args(&args);
@@ -692,6 +716,8 @@ impl Agents {
             chat_pins: RefCell::default(),
             chat_pins_asked: RefCell::default(),
             chat_pins_shared: RefCell::default(),
+            limit_resumes: RefCell::default(),
+            limit_resumes_shared: RefCell::default(),
             installing: RefCell::default(),
             logins: RefCell::default(),
             sign_ins: RefCell::default(),
@@ -1458,6 +1484,67 @@ impl Agents {
         self.publish_chat_pins();
     }
 
+    fn limit_resumes_value(&self) -> Value {
+        Value::record(self.limit_resumes.borrow().iter().map(|(device, chats)| {
+            (
+                device.as_str(),
+                Value::record(chats.iter().map(|(chat, at)| (chat.as_str(), Value::from(*at as f64)))),
+            )
+        }))
+    }
+
+    fn keep_limit_resume(&self, key: &str, chat: &str, at: Option<i64>) {
+        {
+            let mut all = self.limit_resumes.borrow_mut();
+            let device = all.entry(key.to_owned()).or_default();
+            match at {
+                Some(at) => {
+                    device.insert(chat.to_owned(), at);
+                }
+                None => {
+                    device.remove(chat);
+                }
+            }
+        }
+        let value = self.limit_resumes_value();
+        for shared in self.limit_resumes_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
+    /// Whether `chat`'s stopped turn resumes by itself, and when (asked
+    /// again each time: a turn's end may have set or cleared it). An engine
+    /// that doesn't know the question leaves none.
+    fn watch_resume(self: &Rc<Self>, key: String, chat: String) {
+        if chat.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        engine::get().spawn(async move {
+            let target = (!key.is_empty()).then_some(key.as_str());
+            let params = addressed_to(target, json!({ "chatId": chat }));
+            if let Ok(reply) = engine::get().call("GetLimitResume", params).await {
+                me.keep_limit_resume(&key, &chat, reply["atMs"].as_i64());
+            }
+        });
+    }
+
+    /// `chat`'s stopped turn won't resume by itself: gone from the composer
+    /// at once, the engine told.
+    fn cancel_resume(self: &Rc<Self>, key: String, chat: String) {
+        if chat.is_empty() {
+            return;
+        }
+        self.keep_limit_resume(&key, &chat, None);
+        engine::get().spawn(async move {
+            let target = (!key.is_empty()).then_some(key.as_str());
+            let params = addressed_to(target, json!({ "chatId": chat }));
+            if let Err(error) = engine::get().call("CancelLimitResume", params).await {
+                eprintln!("zeron-zgx: agents: CancelLimitResume failed: {error}");
+            }
+        });
+    }
+
     /// A composer on `key`'s device in `chat`: its account pin, on first sight.
     fn watch_chat(self: &Rc<Self>, key: String, chat: String, harness: String) {
         if chat.is_empty() || harness.is_empty() {
@@ -2131,6 +2218,11 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
     // Meters that are the last reading, not a current one: dated.
     if let Some(at) = usage_as_of(account, now_ms()) {
         fields.push(("as_of", Value::from(at)));
+    }
+    // Claude's usage credits (paid extra usage past the limits): on or off,
+    // shown only.
+    if let Some(on) = account["usageCredits"].as_bool() {
+        fields.push(("usage_credits", Value::Bool(on)));
     }
     if account["codexResetCredits"].is_object() {
         let (count, list) = banked(&account["codexResetCredits"], spent);
