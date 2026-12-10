@@ -462,8 +462,13 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         AccountsRunEnvironment(self.0.clone()).credential(harness, chat_id).await
     }
 
+    async fn run_succeeded(&self, harness: HarnessId, credential: &str) {
+        self.0.note_run_succeeded(harness, credential).await;
+    }
+
     async fn run_refused(&self, harness: HarnessId, credential: &str) {
         self.0.note_run_refused(harness, credential);
+        self.0.note_live_refused(harness, credential).await;
     }
 
     async fn run_limited(&self, harness: HarnessId, chat_id: &str, credential: &str, message: &str) -> bool {

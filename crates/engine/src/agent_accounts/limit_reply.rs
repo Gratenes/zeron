@@ -77,6 +77,15 @@ pub(crate) fn parse(message: &str, now: DateTime<Utc>) -> Option<LimitReply> {
     })
 }
 
+/// Whether a provider reply's unified rate-limit headers say the account has
+/// room (`allowed`, `allowed_warning`).
+pub(crate) fn allowed(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get("anthropic-ratelimit-unified-status")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| matches!(v.trim(), "allowed" | "allowed_warning"))
+}
+
 /// What a provider reply's unified rate-limit headers say: `Some` when the
 /// account is out of usage (`anthropic-ratelimit-unified-status: rejected`),
 /// with the window that ran out and its reset; `None` when it has room or

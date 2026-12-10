@@ -646,3 +646,31 @@ async fn a_taken_back_pin_runs_and_is_recorded_on_the_same_rotated_account() {
     let slot = credential.strip_prefix("login:").expect("its account's login");
     assert!(dir.ends_with(slot), "{dir} vs {credential}");
 }
+
+/// A chat the person pinned to an account runs there even when its usage
+/// numbers read full (they can be stale after a reset); only a real limit
+/// reply passes over the pin (see the test above).
+#[tokio::test]
+async fn a_persons_pin_is_not_passed_over_for_usage_numbers_alone() {
+    let d = device();
+    let env = PinRunEnvironment(d.accounts.clone());
+    d.accounts.set_rotation(HarnessId::ClaudeCode, true).await.unwrap();
+    d.accounts.pin_chat_account(HarnessId::ClaudeCode, "c1", Some(&d.saved)).await.unwrap();
+    lock(&d.accounts.inner.usage).insert(
+        usage_key(HarnessId::ClaudeCode, "acct-b"),
+        UsageEntry {
+            usage: Some(UsageSnapshot {
+                windows: vec![AgentUsageWindow {
+                    label: "Session".into(),
+                    used_fraction: 1.0,
+                    resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+                }],
+                plan_label: None,
+                codex_reset_credits: None,
+            }),
+            fetched_at: Some(now_ms()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(run_token(&prepared(&env, "c1").await.unwrap()).as_deref(), Some("at-b"));
+}
