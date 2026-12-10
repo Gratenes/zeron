@@ -3310,7 +3310,12 @@
       "late": "仍在转写",
       "late_body": "文字转写完成后会插入草稿。按 Esc 停止。",
       "transcribing": "正在转写…",
-      "starting": "正在启动…"
+      "starting": "正在启动…",
+      "dropped_left": "聆听时你离开了消息框，录音已丢弃。草稿未更改。",
+      "dropped_window": "聆听时 Zeron 窗口失去焦点，录音已丢弃。草稿未更改。",
+      "dropped_moved": "这段录音属于另一份草稿（另一个对话、待回答的问题，或草稿已发送或清空），已丢弃。",
+      "dropped_interrupted": "听写在返回任何文字前被中断。草稿未更改。",
+      "dropped_no_draft": "请先点击消息框，再进行听写。未录制任何内容。"
     },
     "cloud_machine": {
       "specs": "{vcpu} vCPU · {memory} GB 内存 · {disk} GB 磁盘",

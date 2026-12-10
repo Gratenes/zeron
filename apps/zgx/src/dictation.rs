@@ -160,6 +160,12 @@ impl Service {
         }
         self.state = json!({"phase":"cancelled", "serial":self.serial});
     }
+    fn fail(&mut self, why: &str) {
+        self.cancel();
+        if self.download.is_none() {
+            self.state = json!({"phase":"failed", "serial":self.serial, "error":why});
+        }
+    }
     fn stop(&mut self) {
         if self.waiting.take().is_some() || self.asking.take().is_some() {
             self.state = json!({"phase":"cancelled", "serial":self.serial});
@@ -380,6 +386,9 @@ impl Service {
                         ended = true;
                     }
                 }
+                if ended {
+                    break;
+                }
             }
             if !ended && self.meter.record(Instant::now(), session.take_level()) {
                 self.levels_changed = true;
@@ -427,8 +436,13 @@ struct Dictation {
 }
 impl Dictation {
     fn publish(&self) {
-        let now = json_value(&self.service.borrow().state);
-        if self.shared.signal().with_untracked(Value::clone) != now {
+        let state = self.service.borrow().state.clone();
+        let now = json_value(&state);
+        let was = self.shared.signal().with_untracked(Value::clone);
+        if was != now {
+            if value_json(&was)["phase"] != state["phase"] {
+                logged(&state);
+            }
             self.shared.set(now);
         }
         let levels = self.service.borrow_mut().take_levels();
@@ -436,6 +450,28 @@ impl Dictation {
             self.levels.set(levels_value(&levels));
         }
     }
+}
+
+const NOT_TYPABLE: &str =
+    "The message box wasn't ready for typing, so nothing was recorded. Your draft is unchanged.";
+const READ_ONLY: &str =
+    "The message box stopped taking text, so the recording was dropped. Your draft is unchanged.";
+
+fn logged(state: &Json) {
+    let phase = state["phase"].as_str().unwrap_or("?");
+    let serial = state["serial"]
+        .as_u64()
+        .map_or(String::new(), |n| format!(" #{n}"));
+    let detail = match phase {
+        "failed" | "download_failed" => format!(": {}", state["error"].as_str().unwrap_or("")),
+        "final" => format!(
+            ": {} characters",
+            state["text"].as_str().map_or(0, |t| t.chars().count())
+        ),
+        "downloading" => return,
+        _ => String::new(),
+    };
+    eprintln!("zeron-zgx: dictation: {phase}{serial}{detail}");
 }
 
 fn levels_value(levels: &[f32]) -> Value {
@@ -502,6 +538,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     Json::Null
                 }
                 Some("cancel") => {
+                    if me.service.borrow().needs_poll() {
+                        eprintln!(
+                            "zeron-zgx: dictation: cancel asked ({})",
+                            args["why"].as_str().unwrap_or("by the person")
+                        );
+                    }
                     me.lease.borrow_mut().take();
                     me.service.borrow_mut().cancel();
                     Json::Null
@@ -522,7 +564,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             .and_then(|ui| ui.focused_editor())
             .and_then(EditorLease::new);
         if lease.is_none() {
-            me.service.borrow_mut().cancel();
+            me.service.borrow_mut().fail(NOT_TYPABLE);
         } else if let Some(target) = value_json(&asked)["target"].as_str() {
             if me.service.borrow().session.is_some() {
                 me.service.borrow_mut().state["target"] = json!(target);
@@ -542,7 +584,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             while me.service.borrow().needs_poll() {
                 if me.lease.borrow().as_ref().is_some_and(|l| !l.valid()) {
                     me.lease.borrow_mut().take();
-                    me.service.borrow_mut().cancel();
+                    me.service.borrow_mut().fail(READ_ONLY);
                 }
                 me.service.borrow_mut().poll();
                 me.publish();
