@@ -361,3 +361,98 @@ fn dictation_waveform_follows_levels_with_no_script_between_slots() {
     eprintln!("voice waveform: 30 frames finalizing {sweep} calls, 30 frames starting {breath} calls (the clock)");
     assert_eq!(a.error(), None);
 }
+
+fn spoken(a: &mut TestApp, text: &str) {
+    a.host.shared("dictation", Value::Nil).set(
+        Value::from_json(&json!({"phase":"final", "serial":1, "text":text}).to_string()).unwrap(),
+    );
+    a.frames(5);
+}
+fn held_shortcut(a: &TestApp, down: bool) {
+    let mut held = zgx::input::Modifiers::default();
+    if down {
+        if cfg!(target_os = "macos") {
+            held.meta = true;
+        } else {
+            held.control = true;
+        }
+    }
+    zgx::input::set_held_modifiers(&a.ui.runtime, held);
+}
+#[test]
+fn dictation_held_shortcut_adds_the_words_to_a_typed_draft() {
+    let (mut a, heard) = at("dictation_fixture.luau", ultra());
+    a.click("role:textbox \"Message\"");
+    a.frames(2);
+    a.type_text("role:textbox \"Message\"", "typed first");
+    a.frames(3);
+    held_shortcut(&a, true);
+    a.frames(2);
+    assert!(a.host.run_command("shell.dictate"));
+    assert!(a.wait_until(|_| ops(&heard, "start") == 1));
+    a.frames(5);
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    held_shortcut(&a, false);
+    assert!(
+        a.wait_until(|_| ops(&heard, "stop") >= 1),
+        "{:?}",
+        heard.borrow()
+    );
+    assert_eq!(ops(&heard, "cancel"), 0, "{:?}", heard.borrow());
+    spoken(&mut a, "then spoken");
+    assert_eq!(
+        state(&a, "dictation_draft"),
+        "typed first then spoken",
+        "{:?}",
+        heard.borrow()
+    );
+    assert_eq!(a.error(), None);
+}
+#[test]
+fn dictation_held_microphone_adds_the_words_to_a_typed_draft() {
+    let (mut a, heard) = at("dictation_fixture.luau", ultra());
+    a.click("role:textbox \"Message\"");
+    a.frames(2);
+    a.type_text("role:textbox \"Message\"", "typed first");
+    a.frames(3);
+    let b = a.bounds("#dictation-microphone");
+    let (x, y) = (b.x + b.width / 2., b.y + b.height / 2.);
+    a.ui.dispatch(zgx::input::InputEvent::PointerDown {
+        x,
+        y,
+        button: zgx::input::PointerButton::Primary,
+    });
+    assert!(a.wait_until(|_| ops(&heard, "start") == 1));
+    a.frames(5);
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    a.ui.dispatch(zgx::input::InputEvent::PointerUp {
+        x,
+        y,
+        button: zgx::input::PointerButton::Primary,
+    });
+    assert!(
+        a.wait_until(|_| ops(&heard, "stop") >= 1),
+        "{:?}",
+        heard.borrow()
+    );
+    assert_eq!(ops(&heard, "cancel"), 0, "{:?}", heard.borrow());
+    spoken(&mut a, "then spoken");
+    assert_eq!(
+        state(&a, "dictation_draft"),
+        "typed first then spoken",
+        "{:?}",
+        heard.borrow()
+    );
+    assert_eq!(a.error(), None);
+}
+#[test]
+fn dictation_send_from_a_typed_draft_sends_the_words_spaced_after_it() {
+    let mut a = app();
+    a.type_text("role:textbox \"Message\"", "draft");
+    a.frames(3);
+    command(&mut a, "begin");
+    a.keys("Enter");
+    a.frames(3);
+    command(&mut a, "final");
+    assert_eq!(state(&a, "dictation_sent"), "draft 你好 🌎");
+}

@@ -236,6 +236,13 @@ local function composing(): boolean
 	local ok, yes = pcall(ui.call_sync, "dictation.composing")
 	return ok and yes == true
 end
+local function spaced(now: string, a: number, b: number, text: string): string
+	if a ~= b or b ~= #now or b == 0 then return text end
+	local before = string.byte(now, b)
+	if before >= 128 or string.find(string.char(before), "%s") then return text end
+	if not string.find(text, "^[^%s,.;:!?%)%]}]") then return text end
+	return " " .. text
+end
 local function land(p: any, text: string)
 	if pending ~= p then return end
 	if composing() then
@@ -260,6 +267,7 @@ local function land(p: any, text: string)
 	local now = p.binding.value:peek()
 	local a, b = el:selection_bytes()
 	a, b = math.min(a or #now, b or #now), math.max(a or #now, b or #now)
+	text = spaced(now, a, b, text)
 	local applied = el:replace_selection(text)
 	if applied and p.send then
 		local expected = string.sub(now, 1, a) .. text .. string.sub(now, b + 1)
