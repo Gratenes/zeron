@@ -587,3 +587,21 @@ markers = [
 ]
 rust = [["zeron-engine", "a_foreign_verdict_applies_only_to_the_login_it_judged_and_is_checked_again"]]
 
+
+[[feature]]
+id = "claude-limit-resets"
+title = "Claude limit resets: the usage probe keeps a Claude account's grants (cedar_ember), ConsumeClaudeLimitReset claims one (request-id idempotent, re-read to confirm), Settings → Providers / the composer's Account menu / a limit-reached line offer 'Use a usage reset', and a login offered them only on claude.ai links there"
+owner = "Zeron Management (8a6897a4)"
+branch = "claude-limit-resets"
+commits = ["ec06a464b", "9f5060061"]
+markers = [
+  ["crates/engine/src/agent_accounts.rs", 'CLAUDE_RESET_BODY_KEYS'],
+  ["crates/engine/src/agent_accounts.rs", '"cedar_ember", "1"'],
+  ["crates/engine/src/rpc.rs", 'methods::CONSUME_CLAUDE_LIMIT_RESET =>'],
+  ["apps/zgx/src/agents.rs", '"ConsumeClaudeLimitReset"'],
+  ["apps/zgx/src/chat.rs", 'fn error_quote'],
+  ["apps/zgx/ui/ds/model_picker.luau", 'props\.on_use_reset'],
+  ["apps/zgx/ui/screens/chat/session.luau", 'zeron%-reset:'],
+]
+rust = [["zeron-engine", "claude_limit_reset"], ["zeron-engine", "claude_reset"], ["zeron-zgx", "claude_reset_outcomes_read_as_words"], ["zeron-zgx", "a_limit_reached_line_offers_a_usage_reset"]]
+luau = ["Claude limit resets:"]
