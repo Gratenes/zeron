@@ -51,6 +51,7 @@ mod editor_menu;
 mod errors;
 mod favicons;
 mod files;
+mod video_fetch;
 mod fonts;
 mod github;
 mod haptics;

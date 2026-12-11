@@ -16,6 +16,8 @@ export type Picture = {
 export type Pictures = {
 	resolve: (src: string) -> Picture?,
 	fetch: (src: string) -> (),
+	-- Fork (inline video): open a video shown in the chat in the system player.
+	play: ((path: string, bytes: number?) -> any)?,
 }
 type Session = { id: string, device: string?, cwd: string? }
 
@@ -149,9 +151,17 @@ M.read_attachment = function(target: { chat: string, device: string? }, path: st
 end
 
 function M.for_attachments(session: () -> Session?, read: Read?): Pictures
-	return provider(session, read or M.read_attachment, function(src: string, _s: Session): string?
+	local pictures = provider(session, read or M.read_attachment, function(src: string, _s: Session): string?
 		return if src ~= "" then src else nil
 	end, true)
+	pictures.play = function(path: string, bytes: number?): any
+		local s = session()
+		if not s or not s.id then
+			return nil
+		end
+		return ui.call("files.open_video", { target = { chat = s.id, device = s.device }, path = path, bytes = bytes })
+	end
+	return pictures
 end
 
 function M.forget()

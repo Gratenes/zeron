@@ -6335,7 +6335,7 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
     Some(Value::List(out.into()))
 }
 
-const DISPLAY_TOOLS: &[&str] = &["show_image", "show_visual"];
+const DISPLAY_TOOLS: &[&str] = &["show_image", "show_visual", "show_video"];
 
 fn display_tool(part: &Json) -> bool {
     if part["kind"].as_str() != Some("tool") {
@@ -6384,6 +6384,7 @@ fn images_block(pictures: &mut Vec<&Json>) -> Option<Value> {
                 ("id", Value::from(p["id"].as_str().unwrap_or_default())),
                 ("path", Value::from(p["path"].as_str().unwrap_or_default())),
                 ("name", Value::from(p["name"].as_str().unwrap_or_default())),
+                ("video", video_of(&p["video"])),
             ])
         })
         .collect();
@@ -6392,6 +6393,20 @@ fn images_block(pictures: &mut Vec<&Json>) -> Option<Value> {
         ("kind", Value::from("images")),
         ("images", Value::List(list.into())),
     ]))
+}
+
+/// Fork (inline video): the shown video an image part is the poster of, if any.
+fn video_of(video: &Json) -> Value {
+    let Some(path) = video["path"].as_str().filter(|p| !p.is_empty()) else {
+        return Value::Nil;
+    };
+    let num = |k: &str| video[k].as_u64().map_or(Value::Nil, |n| Value::from(n as f64));
+    Value::record([
+        ("path", Value::from(path)),
+        ("mime", Value::from(video["mimeType"].as_str().unwrap_or("video/mp4"))),
+        ("bytes", num("bytes")),
+        ("duration_ms", num("durationMs")),
+    ])
 }
 
 fn visual_block(part: &Json) -> Value {
@@ -9781,6 +9796,14 @@ mod tests {
         assert_eq!(pics.len(), 1);
         assert_eq!(pics[0].field("path"), Some(&Value::from("/u/a.png")));
         assert_eq!(pics[0].field("name"), Some(&Value::from("a.png")));
+        assert!(pics[0].field("video").is_none_or(|v| v == &Value::Nil), "a plain picture has no video");
+        let mut poster = image("i9", "clip.jpg");
+        poster["video"] = json!({ "path": "/u/img_x-video.mp4", "mimeType": "video/mp4", "bytes": 2048, "durationMs": 4000 });
+        let with_video = blocks(&reply(vec![poster]));
+        let video = with_video.list()[0].field("images").unwrap().list()[0].field("video").cloned().unwrap();
+        assert_eq!(video.field("path"), Some(&Value::from("/u/img_x-video.mp4")));
+        assert_eq!(video.field("bytes"), Some(&Value::from(2048.0)));
+        assert_eq!(video.field("duration_ms"), Some(&Value::from(4000.0)));
         let two = reply(vec![text("t1", "Two:"), mcp("s1", false), image("i1", "a.png"), mcp("s2", false), image("i2", "b.png"), text("t2", "Done.")]);
         let shown = blocks(&two);
         assert_eq!(kinds(&shown), ["text", "images", "text"]);

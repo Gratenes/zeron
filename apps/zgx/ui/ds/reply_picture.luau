@@ -685,6 +685,83 @@ local Missing = ui.component(function(props: { pictures: Pictures, entry: Entry,
 	}
 end)
 
+local function duration_label(ms: number?): string?
+	if not ms or ms <= 0 then
+		return nil
+	end
+	local s = math.floor(ms / 1000)
+	if s >= 3600 then
+		return string.format("%d:%02d:%02d", s // 3600, (s // 60) % 60, s % 60)
+	end
+	return string.format("%d:%02d", s // 60, s % 60)
+end
+M.duration_label = duration_label
+
+local function size_label(bytes: number?): string?
+	if not bytes or bytes <= 0 then
+		return nil
+	end
+	if bytes >= 1024 * 1024 then
+		return string.format("%.1f MB", bytes / (1024 * 1024))
+	end
+	return string.format("%d KB", math.ceil(bytes / 1024))
+end
+M.size_label = size_label
+
+export type VideoLineProps = {
+	video: { path: string, bytes: number?, duration_ms: number? },
+	name: string?,
+	play: (path: string, bytes: number?) -> any,
+}
+
+-- Fork (inline video): under a shown video's poster, a line that opens the clip in the
+-- system player (fetching it from the chat's device first when it's elsewhere).
+M.VideoLine = ui.component(function(props: VideoLineProps): Node
+	local state = ui.use_state("idle" :: string)
+	local why = ui.use_state(nil :: string?)
+	local v = props.video
+	local facts = {}
+	for _, part in { duration_label(v.duration_ms), size_label(v.bytes) } do
+		if part then
+			table.insert(facts, part)
+		end
+	end
+	local words = ui.computed(function(): string
+		local s = state:get()
+		if s == "failed" then
+			local reason = why:get()
+			return if reason then `Couldn't open the video: {reason}` else "Couldn't open the video"
+		end
+		local base = if s == "fetching" then "Fetching video…" else "Play video"
+		return if #facts > 0 then `{base} · {table.concat(facts, " · ")}` else base
+	end)
+	return M.Line {
+		icon = "action-play" :: any,
+		words = function(): string
+			return words:get()
+		end,
+		on_click = function()
+			if state:peek() == "fetching" then
+				return
+			end
+			state:set("fetching")
+			why:set(nil)
+			local ok, promise = pcall(props.play, v.path, v.bytes)
+			if not ok or not promise then
+				state:set("failed")
+				why:set(if ok then nil else M.plain(tostring(promise)))
+				return
+			end
+			promise:after(function()
+				state:set("idle")
+			end, function(err: any)
+				state:set("failed")
+				why:set(M.plain(tostring(err)))
+			end)
+		end,
+	}
+end)
+
 function M.Single(props: Props): Node
 	return ui.component(function(): Node
 		local pictures = props.pictures

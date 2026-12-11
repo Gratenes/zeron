@@ -726,7 +726,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				end
 				return out
 			end
-			return ui.presence(function(): string
+			local pictures = ui.presence(function(): string
 				return if #(brow:get().images or {}) > 1 then "run" else "one"
 			end, function(kind: string): Node
 				if kind == "run" then
@@ -735,6 +735,30 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				local first = entries()[1] or { src = "", alt = "" }
 				return ReplyPicture.Single { pictures = shown, src = first.src, alt = first.alt, group = group, set = entries }
 			end, { w_full = true, min_w = 0 })
+			local play = shown.play
+			if not play then
+				return pictures
+			end
+			local videos = ui.computed(function(): { any }
+				local out = {}
+				for _, it in brow:get().images or {} do
+					if type(it.video) == "table" and it.video.path then
+						table.insert(out, it)
+					end
+				end
+				return out
+			end)
+			return ui.column {
+				w_full = true,
+				min_w = 0,
+				gap = "$space.2",
+				pictures,
+				ui.each(videos, function(it: any): Node
+					return ReplyPicture.VideoLine { video = it.video, name = it.name, play = play }
+				end, { key = function(it: any): string
+					return it.id or it.video.path
+				end, w_full = true, gap = "$space.1" }),
+			}
 		end
 		if b.kind == "display_failed" then
 			local tool = (b :: any).tool

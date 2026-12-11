@@ -97,6 +97,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.attachment(arg).await }
     });
     let f = files.clone();
+    host.async_action("files.open_video", move |arg| {
+        let f = f.clone();
+        async move { f.open_video(arg).await }
+    });
+    let f = files.clone();
     host.async_action("files.image", move |arg| {
         let f = f.clone();
         async move { f.image(arg).await }
@@ -750,6 +755,51 @@ impl Files {
 
     async fn chat_image(&self, arg: Value) -> Result<Value, String> {
         self.picture(arg, "ReadChatImageChunk").await
+    }
+
+    /// Fork (inline video): opens a video shown in a chat in the system player. A video on
+    /// another device is fetched first, in bounded ranges a few at a time, into a cache.
+    async fn open_video(&self, arg: Value) -> Result<Value, String> {
+        let mut params = self.params(arg.field("target")).await?;
+        if !params.contains_key("chatId") {
+            return Err("no chat".into());
+        }
+        let path = text(arg.field("path"));
+        if !host_absolute(&path) {
+            return Err("That video isn't a path on the chat's device.".into());
+        }
+        let expected = arg.field("bytes").and_then(Value::as_f64).map(|n| n as u64);
+        let remote = params.contains_key("targetDeviceId");
+        if !remote && std::path::Path::new(&path).is_file() {
+            open::that_detached(&path).map_err(|e| e.to_string())?;
+            return Ok(Value::from("opened"));
+        }
+        let key = format!(
+            "{}|{}|{}",
+            params.get("targetDeviceId").and_then(Json::as_str).unwrap_or("here"),
+            params.get("chatId").and_then(Json::as_str).unwrap_or_default(),
+            path
+        );
+        let file = crate::video_fetch::cache_file(&key, &path)?;
+        if let Some(size) = expected
+            && file.metadata().is_ok_and(|m| m.len() == size)
+        {
+            open::that_detached(&file).map_err(|e| e.to_string())?;
+            return Ok(Value::from("opened"));
+        }
+        params.insert("path".into(), Json::String(path));
+        let fetch = |offset: u64| {
+            let mut params = params.clone();
+            params.insert("offset".into(), json!(offset));
+            params.insert("length".into(), json!(crate::video_fetch::RANGE));
+            async move {
+                let got = engine::get().call("ReadChatVideoRange", Json::Object(params)).await.map_err(said)?;
+                crate::video_fetch::decode(&got, offset)
+            }
+        };
+        crate::video_fetch::download(&file, fetch).await?;
+        open::that_detached(&file).map_err(|e| e.to_string())?;
+        Ok(Value::from("opened"))
     }
 
     async fn attachment(&self, arg: Value) -> Result<Value, String> {
