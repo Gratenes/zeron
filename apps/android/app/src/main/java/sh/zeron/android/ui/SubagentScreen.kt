@@ -116,7 +116,7 @@ fun SubagentScreen(
     val actions = remember(docId) {
         TranscriptActions(
             openUrl = {},
-            loadImage = { null },
+            loadImage = { _, _ -> sh.zeron.android.transcript.ImageLoad.Failed },
             showText = { _, _, _ -> },
             openSubagent = { doc, t, r -> onOpenSubagent(docId, doc, t, r) },
         )

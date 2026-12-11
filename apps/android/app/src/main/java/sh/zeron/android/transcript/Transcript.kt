@@ -65,9 +65,15 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.pow
 
+sealed interface ImageLoad {
+    data class Ready(val image: androidx.compose.ui.graphics.ImageBitmap) : ImageLoad
+    data class Deferred(val bytes: Long?) : ImageLoad
+    data object Failed : ImageLoad
+}
+
 class TranscriptActions(
     val openUrl: (String) -> Unit,
-    val loadImage: suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?,
+    val loadImage: suspend (reference: String, tapped: Boolean) -> ImageLoad,
     val showText: (title: String, text: String, mono: Boolean) -> Unit,
     val openImage: (String) -> Unit = {},
     val openSubagent: (docId: String, title: String, running: Boolean) -> Unit = { _, _, _ -> },
