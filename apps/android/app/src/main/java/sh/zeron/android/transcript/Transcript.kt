@@ -67,7 +67,7 @@ import kotlin.math.pow
 
 class TranscriptActions(
     val openUrl: (String) -> Unit,
-    val loadImage: suspend (String) -> androidx.compose.ui.graphics.ImageBitmap?,
+    val loadImage: suspend (String) -> ChatImage?,
     val showText: (title: String, text: String, mono: Boolean) -> Unit,
     val openImage: (String) -> Unit = {},
     val openSubagent: (docId: String, title: String, running: Boolean) -> Unit = { _, _, _ -> },

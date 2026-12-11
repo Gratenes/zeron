@@ -295,7 +295,7 @@ object IconAssets {
     }
 }
 
-private val images = LruCache<String, ImageBitmap>(48)
+private val images = LruCache<String, ChatImage>(48)
 
 @Composable
 private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions, progress: () -> Double?) {
@@ -311,7 +311,7 @@ private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions
             .clickable(enabled = image != null && !pending, onClickLabel = "Open image") { actions.openImage(reference) },
         contentAlignment = Alignment.Center,
     ) {
-        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        image?.let { Image(rememberChatImagePainter(it, maxSide = 1024), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             ?: Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh))
         val p = if (pending) progress() else null
         androidx.compose.animation.AnimatedVisibility(p != null, enter = fadeIn(), exit = fadeOut()) {
