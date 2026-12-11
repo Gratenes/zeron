@@ -251,7 +251,11 @@ fun VideoWidget(kind: WidgetKind.Video, w: Widget, actions: TranscriptActions) {
     val key = source?.let { videoCacheKey(it, kind.path, bytes) }
     var playing by rememberSaveable(kind.path) { mutableStateOf(false) }
     var failed by remember(kind.path) { mutableStateOf<String?>(null) }
-    val poster by produceState<ChatImage?>(null, kind.poster) { value = actions.loadImage(kind.poster) }
+    // The poster is a small still; if a metered link defers it, the dark frame with its
+    // play button stands in, and a tap still plays.
+    val poster by produceState<ChatImage?>(null, kind.poster) {
+        value = (actions.loadImage(kind.poster, false) as? ImageLoad.Ready)?.image
+    }
     val cached by produceState(0L, key, playing) {
         if (key == null) return@produceState
         val cache = VideoCache.get(context)

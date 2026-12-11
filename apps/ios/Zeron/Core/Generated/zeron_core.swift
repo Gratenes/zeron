@@ -1098,6 +1098,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func readAttachmentCapped(deviceId: String, path: String, maxNetworkBytes: UInt64?) async throws  -> AttachmentBytes
     
+    /**
+     * Fork (inline video): bytes `offset..offset+length` (at most 512 KiB) of a video shown
+     * in `chat_id` on `device_id`, with the video's whole size.
+     */
+    func readVideoRange(deviceId: String, chatId: String, path: String, offset: UInt64, length: UInt64) async throws  -> VideoChunk
+    
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
     func renameProject(spaceId: String, name: String?) throws 
@@ -1746,6 +1752,26 @@ open func readAttachmentCapped(deviceId: String, path: String, maxNetworkBytes: 
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeAttachmentBytes_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Fork (inline video): bytes `offset..offset+length` (at most 512 KiB) of a video shown
+     * in `chat_id` on `device_id`, with the video's whole size.
+     */
+open func readVideoRange(deviceId: String, chatId: String, path: String, offset: UInt64, length: UInt64)async throws  -> VideoChunk  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_video_range(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(chatId),FfiConverterString.lower(path),FfiConverterUInt64.lower(offset),FfiConverterUInt64.lower(length)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeVideoChunk_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -12638,6 +12664,73 @@ public func FfiConverterTypeVaultInfo_lower(_ value: VaultInfo) -> RustBuffer {
 }
 
 
+/**
+ * Fork (inline video): one range of a shown video.
+ */
+public struct VideoChunk: Equatable, Hashable {
+    public var data: Data
+    public var offset: UInt64
+    /**
+     * The whole video's size.
+     */
+    public var size: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(data: Data, offset: UInt64, 
+        /**
+         * The whole video's size.
+         */size: UInt64) {
+        self.data = data
+        self.offset = offset
+        self.size = size
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension VideoChunk: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVideoChunk: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VideoChunk {
+        return
+            try VideoChunk(
+                data: FfiConverterData.read(from: &buf), 
+                offset: FfiConverterUInt64.read(from: &buf), 
+                size: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VideoChunk, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.data, into: &buf)
+        FfiConverterUInt64.write(value.offset, into: &buf)
+        FfiConverterUInt64.write(value.size, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVideoChunk_lift(_ buf: RustBuffer) throws -> VideoChunk {
+    return try FfiConverterTypeVideoChunk.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVideoChunk_lower(_ value: VideoChunk) -> RustBuffer {
+    return FfiConverterTypeVideoChunk.lower(value)
+}
+
+
 public struct VisualControl: Equatable, Hashable {
     public var id: UInt64
     public var kind: ControlKind
@@ -17660,6 +17753,11 @@ public enum WidgetKind: Equatable, Hashable {
     )
     case image(reference: String
     )
+    /**
+     * Fork (inline video): a poster the reader taps to stream `path` from the chat's device.
+     */
+    case video(poster: String, path: String, mimeType: String, bytes: UInt64, durationMs: UInt64?
+    )
     case working(sinceMs: Int64?, streaming: Bool
     )
     case spinner
@@ -17712,35 +17810,38 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
         case 4: return .image(reference: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
+        case 5: return .video(poster: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), mimeType: try FfiConverterString.read(from: &buf), bytes: try FfiConverterUInt64.read(from: &buf), durationMs: try FfiConverterOptionUInt64.read(from: &buf)
         )
         
-        case 6: return .spinner
-        
-        case 7: return .detail(title: try FfiConverterString.read(from: &buf)
+        case 6: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
+        case 7: return .spinner
+        
+        case 8: return .detail(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
+        case 9: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
         )
         
-        case 10: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
+        case 10: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
         )
         
-        case 11: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
+        case 11: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
         )
         
-        case 12: return .shimmer
-        
-        case 13: return .visual(id: try FfiConverterString.read(from: &buf)
+        case 12: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 14: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 13: return .shimmer
+        
+        case 14: return .visual(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
+        case 15: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -17771,34 +17872,43 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             FfiConverterString.write(reference, into: &buf)
             
         
-        case let .working(sinceMs,streaming):
+        case let .video(poster,path,mimeType,bytes,durationMs):
             writeInt(&buf, Int32(5))
+            FfiConverterString.write(poster, into: &buf)
+            FfiConverterString.write(path, into: &buf)
+            FfiConverterString.write(mimeType, into: &buf)
+            FfiConverterUInt64.write(bytes, into: &buf)
+            FfiConverterOptionUInt64.write(durationMs, into: &buf)
+            
+        
+        case let .working(sinceMs,streaming):
+            writeInt(&buf, Int32(6))
             FfiConverterOptionInt64.write(sinceMs, into: &buf)
             FfiConverterBool.write(streaming, into: &buf)
             
         
         case .spinner:
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
         
         
         case let .detail(title):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .icon(name,color):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(name, into: &buf)
             FfiConverterTypeColorRole.write(color, into: &buf)
             
         
         case let .chevron(expanded):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterBool.write(expanded, into: &buf)
             
         
         case let .toolRail(trunkX,bend,branchEnd,rowMid,tops,heights):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterFloat.write(trunkX, into: &buf)
             FfiConverterFloat.write(bend, into: &buf)
             FfiConverterFloat.write(branchEnd, into: &buf)
@@ -17808,28 +17918,28 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             
         
         case let .toolToggle(detail,`open`):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterUInt64.write(detail, into: &buf)
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case .shimmer:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
         
         
         case let .visual(id):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .action(action,label):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(action, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .subagent(docId,title,running,failed):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterOptionString.write(docId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             FfiConverterBool.write(running, into: &buf)
@@ -20471,6 +20581,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment_capped() != 707) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_video_range() != 27519) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {

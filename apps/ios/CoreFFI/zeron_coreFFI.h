@@ -679,6 +679,11 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_attachment(uint64_t ptr, 
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_attachment_capped(uint64_t ptr, RustBuffer device_id, RustBuffer path, RustBuffer max_network_bytes
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_VIDEO_RANGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_VIDEO_RANGE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_video_range(uint64_t ptr, RustBuffer device_id, RustBuffer chat_id, RustBuffer path, uint64_t offset, uint64_t length
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_register_push_target(uint64_t ptr, RustBuffer token, RustBuffer environment, RustBuffer prefs
@@ -2541,6 +2546,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_attachment(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT_CAPPED
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_ATTACHMENT_CAPPED
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_attachment_capped(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_VIDEO_RANGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_VIDEO_RANGE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_video_range(void
     
 );
 #endif
