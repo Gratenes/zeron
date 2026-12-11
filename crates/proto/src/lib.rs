@@ -2,6 +2,7 @@ pub mod agent;
 pub mod agent_messages;
 pub mod attachment_mentions;
 pub mod chat_mentions;
+pub mod chunked_read;
 pub mod delegation;
 pub mod change_request_assessment;
 pub mod cloud;
@@ -27,6 +28,7 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use chunked_read::{AttachmentChunk, AttachmentChunkRequest};
 pub use cloud::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,

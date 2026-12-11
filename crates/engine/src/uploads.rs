@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::Serialize;
 
 use crate::EngineError;
 
@@ -94,16 +93,77 @@ fn is_upload_name(name: &str) -> bool {
 }
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const READ_CHUNK_BYTES: u64 = 45_000;
+const HASHES_KEPT: usize = 64;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AttachmentChunk {
-    pub name: String,
-    pub mime_type: String,
-    pub data: String,
-    pub next_offset: u64,
-    pub done: bool,
+pub use zeron_proto::{AttachmentChunk, AttachmentChunkRequest};
+
+type HashKey = (PathBuf, u64, Option<std::time::SystemTime>);
+
+fn content_hash(path: &Path, meta: &std::fs::Metadata) -> Result<String, EngineError> {
+    use sha2::Digest as _;
+    static HASHES: std::sync::Mutex<std::collections::VecDeque<(HashKey, String)>> =
+        std::sync::Mutex::new(std::collections::VecDeque::new());
+    let key: HashKey = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let kept = || HASHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, hash)) = kept().iter().find(|(k, _)| *k == key) {
+        return Ok(hash.clone());
+    }
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let mut kept = kept();
+    kept.retain(|(k, _)| k.0 != key.0);
+    if kept.len() >= HASHES_KEPT {
+        kept.pop_front();
+    }
+    kept.push_back((key, hash.clone()));
+    Ok(hash)
+}
+
+fn read_file_chunk(
+    resolved: &Path,
+    name: String,
+    mime_type: String,
+    req: &AttachmentChunkRequest,
+) -> Result<AttachmentChunk, EngineError> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(resolved)?;
+    let meta = file.metadata()?;
+    let size = meta.len();
+    let hash = content_hash(resolved, &meta)?;
+    let mut chunk = AttachmentChunk {
+        name,
+        mime_type,
+        size: Some(size),
+        ..Default::default()
+    };
+    if req.if_none_match.as_deref() == Some(hash.as_str()) {
+        chunk.unchanged = true;
+        chunk.next_offset = size;
+        chunk.done = true;
+    } else if req.max_size.is_some_and(|max| size > max) {
+        chunk.over_limit = true;
+        chunk.next_offset = req.offset.min(size);
+        chunk.done = false;
+    } else {
+        let start = req.offset.min(size);
+        let next_offset = start.saturating_add(req.chunk_len()).min(size);
+        file.seek(std::io::SeekFrom::Start(start))?;
+        let mut buf = Vec::with_capacity((next_offset - start) as usize);
+        (&mut file).take(next_offset - start).read_to_end(&mut buf)?;
+        let after = file.metadata()?;
+        if buf.len() as u64 != next_offset - start
+            || after.len() != size
+            || after.modified().ok() != meta.modified().ok()
+        {
+            return Err(EngineError::Other("The file changed while it was read".into()));
+        }
+        chunk.data = BASE64.encode(&buf);
+        chunk.next_offset = next_offset;
+        chunk.done = next_offset >= size;
+    }
+    chunk.hash = Some(hash);
+    Ok(chunk)
 }
 
 struct UploadsInner {
@@ -279,30 +339,18 @@ impl Uploads {
         offset: u64,
         extra_roots: &[PathBuf],
     ) -> Result<AttachmentChunk, EngineError> {
-        use std::io::{Read, Seek};
+        let req = AttachmentChunkRequest { offset, ..Default::default() };
+        self.read_chunk_for(path, &req, extra_roots)
+    }
+
+    pub fn read_chunk_for(
+        &self,
+        path: &str,
+        req: &AttachmentChunkRequest,
+        extra_roots: &[PathBuf],
+    ) -> Result<AttachmentChunk, EngineError> {
         let file = self.inspect(path, extra_roots)?;
-        let size = file.size;
-        let start = offset.min(size);
-        let next_offset = (start + READ_CHUNK_BYTES).min(size);
-        let mut buf = vec![0u8; (next_offset - start) as usize];
-        let mut handle = std::fs::File::open(&file.resolved)?;
-        handle.seek(std::io::SeekFrom::Start(start))?;
-        let mut read = 0usize;
-        while read < buf.len() {
-            let n = handle.read(&mut buf[read..])?;
-            if n == 0 {
-                break;
-            }
-            read += n;
-        }
-        buf.truncate(read);
-        Ok(AttachmentChunk {
-            name: file.name,
-            mime_type: file.mime_type,
-            data: BASE64.encode(&buf),
-            next_offset,
-            done: next_offset >= size,
-        })
+        read_file_chunk(&file.resolved, file.name, file.mime_type, req)
     }
 
     fn staging_dir(&self, upload_id: &str) -> Result<PathBuf, EngineError> {
@@ -389,7 +437,6 @@ impl Uploads {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "attachment".into()),
             mime_type: mime_type.to_string(),
-            size: meta.len(),
             resolved,
         })
     }
@@ -399,7 +446,6 @@ struct InspectedFile {
     resolved: PathBuf,
     name: String,
     mime_type: String,
-    size: u64,
 }
 
 fn jail(path: &str, roots: &[&Path]) -> Option<PathBuf> {
@@ -477,7 +523,16 @@ pub fn read_chat_image_chunk(
     offset: u64,
     root: &Path,
 ) -> Result<AttachmentChunk, EngineError> {
-    use std::io::{Read, Seek};
+    let req = AttachmentChunkRequest { offset, ..Default::default() };
+    read_chat_image_chunk_for(path, &req, root)
+}
+
+pub fn read_chat_image_chunk_for(
+    path: &str,
+    req: &AttachmentChunkRequest,
+    root: &Path,
+) -> Result<AttachmentChunk, EngineError> {
+    use std::io::Read;
     let refused = |why: &str| EngineError::Other(why.into());
     let resolved = jail_without_links(path, root)
         .ok_or_else(|| refused("Image is outside the chat's folder, or behind a link"))?;
@@ -496,28 +551,16 @@ pub fn read_chat_image_chunk(
             )
         })
         .ok_or_else(|| refused("Not a PNG, JPEG, WebP, or GIF image"))?;
-    let mut file = std::fs::File::open(&resolved)?;
     let mut head = Vec::with_capacity(12);
-    (&mut file).take(12).read_to_end(&mut head)?;
+    std::fs::File::open(&resolved)?.take(12).read_to_end(&mut head)?;
     if raster_signature(&head).map(|(_, mime)| mime) != Some(mime_type) {
         return Err(refused("Image content doesn't match its name"));
     }
-    let size = meta.len();
-    let start = offset.min(size);
-    let next_offset = (start + READ_CHUNK_BYTES).min(size);
-    file.seek(std::io::SeekFrom::Start(start))?;
-    let mut buf = Vec::with_capacity((next_offset - start) as usize);
-    file.take(next_offset - start).read_to_end(&mut buf)?;
-    Ok(AttachmentChunk {
-        name: resolved
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "image".into()),
-        mime_type: mime_type.to_string(),
-        data: BASE64.encode(&buf),
-        next_offset,
-        done: next_offset >= size,
-    })
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "image".into());
+    read_file_chunk(&resolved, name, mime_type.to_string(), req)
 }
 
 fn lexical_components(path: &Path) -> Option<Vec<std::ffi::OsString>> {
@@ -633,6 +676,110 @@ fn mime_by_ext(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn uploaded(uploads: &Uploads, id: &str, name: &str, bytes: &[u8]) -> String {
+        uploads.append(id, &BASE64.encode(bytes), Some(0)).unwrap();
+        uploads.commit(id, name).unwrap()
+    }
+
+    fn ask(offset: u64, chunk_bytes: Option<u64>) -> zeron_proto::AttachmentChunkRequest {
+        zeron_proto::AttachmentChunkRequest { offset, chunk_bytes, ..Default::default() }
+    }
+
+    #[test]
+    fn attachment_chunks_come_in_the_size_asked_for_up_to_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let bytes: Vec<u8> = (0..700_000u32).map(|i| (i % 253) as u8).collect();
+        let path = uploaded(&uploads, "big", "big.png", &bytes);
+        let legacy = uploads.read_chunk(&path, 0, &[]).unwrap();
+        assert_eq!(BASE64.decode(&legacy.data).unwrap().len(), 45_000);
+        assert_eq!(legacy.size, Some(700_000));
+        assert_eq!(legacy.hash.as_deref(), Some(sha256_hex(&bytes).as_str()));
+        let asked = uploads.read_chunk_for(&path, &ask(0, Some(200_000)), &[]).unwrap();
+        assert_eq!(BASE64.decode(&asked.data).unwrap(), &bytes[..200_000]);
+        assert_eq!((asked.next_offset, asked.done), (200_000, false));
+        let capped = uploads.read_chunk_for(&path, &ask(200_000, Some(10 << 20)), &[]).unwrap();
+        let cap = zeron_proto::chunked_read::ATTACHMENT_CHUNK_MAX_BYTES as usize;
+        assert_eq!(BASE64.decode(&capped.data).unwrap(), &bytes[200_000..200_000 + cap]);
+        let tail = uploads.read_chunk_for(&path, &ask(600_000, Some(cap as u64)), &[]).unwrap();
+        assert_eq!(BASE64.decode(&tail.data).unwrap(), &bytes[600_000..]);
+        assert!(tail.done && tail.next_offset == 700_000);
+    }
+
+    #[test]
+    fn a_reader_holding_the_current_hash_gets_no_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let bytes = vec![9u8; 300_000];
+        let path = uploaded(&uploads, "same", "same.png", &bytes);
+        let mut req = ask(0, Some(256 * 1024));
+        req.if_none_match = Some(sha256_hex(&bytes));
+        let chunk = uploads.read_chunk_for(&path, &req, &[]).unwrap();
+        assert!(chunk.unchanged && chunk.done && chunk.data.is_empty());
+        assert_eq!(chunk.size, Some(300_000));
+        req.if_none_match = Some("stale".into());
+        let chunk = uploads.read_chunk_for(&path, &req, &[]).unwrap();
+        assert!(!chunk.unchanged);
+        assert_eq!(BASE64.decode(&chunk.data).unwrap().len(), 256 * 1024);
+    }
+
+    #[test]
+    fn a_reader_with_a_size_cap_learns_the_size_without_the_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let path = uploaded(&uploads, "cap", "cap.png", &vec![1u8; 50_000]);
+        let mut req = ask(0, Some(256 * 1024));
+        req.max_size = Some(40_000);
+        let chunk = uploads.read_chunk_for(&path, &req, &[]).unwrap();
+        assert!(chunk.over_limit && !chunk.done && chunk.data.is_empty());
+        assert_eq!(chunk.size, Some(50_000));
+        req.max_size = Some(50_000);
+        let chunk = uploads.read_chunk_for(&path, &req, &[]).unwrap();
+        assert!(!chunk.over_limit && chunk.done);
+    }
+
+    #[test]
+    fn a_rewritten_file_reports_its_new_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let path = uploaded(&uploads, "edit", "edit.png", &[1u8; 1000]);
+        let before = uploads.read_chunk_for(&path, &ask(0, None), &[]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut &file, &[2u8; 1000]).unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+        drop(file);
+        let after = uploads.read_chunk_for(&path, &ask(0, None), &[]).unwrap();
+        assert_eq!(after.hash.as_deref(), Some(sha256_hex(&[2u8; 1000]).as_str()));
+        assert_ne!(before.hash, after.hash);
+    }
+
+    #[test]
+    fn chat_images_take_the_same_chunk_options() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut png = encoded(3, 2, image::ImageFormat::Png);
+        png.resize(400_000, 3);
+        let path = folder.path().join("shot.png");
+        std::fs::write(&path, &png).unwrap();
+        let path = path.to_str().unwrap();
+        let first = read_chat_image_chunk_for(path, &ask(0, Some(300_000)), folder.path()).unwrap();
+        assert_eq!(BASE64.decode(&first.data).unwrap(), &png[..256 * 1024]);
+        assert_eq!(first.size, Some(400_000));
+        assert_eq!(first.hash.as_deref(), Some(sha256_hex(&png).as_str()));
+        let mut req = ask(0, Some(300_000));
+        req.if_none_match = first.hash.clone();
+        assert!(read_chat_image_chunk_for(path, &req, folder.path()).unwrap().unchanged);
+        req.if_none_match = None;
+        req.max_size = Some(100);
+        assert!(read_chat_image_chunk_for(path, &req, folder.path()).unwrap().over_limit);
+        let legacy = read_chat_image_chunk(path, 0, folder.path()).unwrap();
+        assert_eq!(BASE64.decode(&legacy.data).unwrap().len(), 45_000);
+    }
 
     #[test]
     fn visual_assets_sit_beside_the_script_and_leave_with_it() {
