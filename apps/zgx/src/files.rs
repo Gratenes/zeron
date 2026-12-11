@@ -788,10 +788,10 @@ impl Files {
             return Ok(Value::from("opened"));
         }
         params.insert("path".into(), Json::String(path));
-        let fetch = |offset: u64| {
+        let fetch = |offset: u64, length: u64| {
             let mut params = params.clone();
             params.insert("offset".into(), json!(offset));
-            params.insert("length".into(), json!(crate::video_fetch::RANGE));
+            params.insert("length".into(), json!(length));
             async move {
                 let got = engine::get().call("ReadChatVideoRange", Json::Object(params)).await.map_err(said)?;
                 crate::video_fetch::decode(&got, offset)
