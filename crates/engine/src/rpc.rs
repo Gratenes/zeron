@@ -602,8 +602,8 @@ struct UploadCommitParams {
 #[serde(rename_all = "camelCase")]
 struct ReadAttachmentChunkParams {
     path: String,
-    #[serde(default)]
-    offset: u64,
+    #[serde(flatten)]
+    chunk: zeron_proto::AttachmentChunkRequest,
 }
 
 #[derive(Debug, Deserialize)]
@@ -622,8 +622,8 @@ struct ReadToolOutputParams {
 struct ReadChatImageChunkParams {
     chat_id: String,
     path: String,
-    #[serde(default)]
-    offset: u64,
+    #[serde(flatten)]
+    chunk: zeron_proto::AttachmentChunkRequest,
 }
 
 const _: () = assert!(zeron_proto::VISUAL_MAX_BYTES == zeron_visual::MAX_SCRIPT_BYTES);
@@ -5940,7 +5940,7 @@ impl RpcService for EngineRpc {
                     .collect();
                 let uploads = self.uploads.clone();
                 let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&p.path, p.offset, &roots)
+                    uploads.read_chunk_for(&p.path, &p.chunk, &roots)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
@@ -5951,7 +5951,7 @@ impl RpcService for EngineRpc {
                 let p: ReadChatImageChunkParams = parse_params(params)?;
                 let root = self.chat_image_root(&p.chat_id)?;
                 let chunk = tokio::task::spawn_blocking(move || {
-                    crate::uploads::read_chat_image_chunk(&p.path, p.offset, &root)
+                    crate::uploads::read_chat_image_chunk_for(&p.path, &p.chunk, &root)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
