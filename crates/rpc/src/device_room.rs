@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -393,6 +393,80 @@ fn jitter(max: Duration) -> Duration {
 struct VirtualConn {
     in_tx: mpsc::Sender<String>,
     device: Option<String>,
+    bulk_ids: Arc<Mutex<HashSet<u64>>>,
+}
+
+/// Reads whose replies are bulk bytes. They take the host socket's low lane, so a
+/// phone streaming a clip doesn't hold up a chat's events or anyone's echo.
+const BULK_METHODS: [&str; 3] = [
+    crate::methods::READ_ATTACHMENT_CHUNK,
+    crate::methods::READ_CHAT_IMAGE_CHUNK,
+    crate::methods::READ_CHAT_VIDEO_RANGE,
+];
+const BULK_QUEUE: usize = 8;
+const BULK_IDS_MAX: usize = 1024;
+
+/// The host socket's two lanes. Control frames always go out first.
+#[derive(Clone)]
+struct HostOut {
+    control: mpsc::Sender<Vec<u8>>,
+    bulk: mpsc::Sender<Vec<u8>>,
+}
+
+/// Feeds the socket one frame at a time, control first. A frame is picked only once the
+/// socket has room, so a control frame waits behind at most the bulk frames already
+/// handed to the writer, never behind a queue of them.
+async fn merge_lanes(
+    mut control: mpsc::Receiver<Vec<u8>>,
+    mut bulk: mpsc::Receiver<Vec<u8>>,
+    wire: mpsc::Sender<Vec<u8>>,
+) {
+    loop {
+        let Ok(permit) = wire.reserve().await else {
+            return;
+        };
+        let frame = tokio::select! {
+            biased;
+            Some(frame) = control.recv() => frame,
+            Some(frame) = bulk.recv() => frame,
+            else => return,
+        };
+        permit.send(frame);
+    }
+}
+
+/// Remembers a call to a bulk read so its reply can take the low lane.
+fn note_bulk_call(bulk_ids: &Mutex<HashSet<u64>>, text: &str) {
+    #[derive(Deserialize)]
+    struct Call {
+        id: u64,
+        #[serde(default)]
+        method: Option<String>,
+        #[serde(default)]
+        cancel: bool,
+    }
+    let Ok(call) = serde_json::from_str::<Call>(text) else {
+        return;
+    };
+    let mut ids = lock(bulk_ids);
+    if call.cancel {
+        ids.remove(&call.id);
+    } else if call.method.as_deref().is_some_and(|m| BULK_METHODS.contains(&m)) && ids.len() < BULK_IDS_MAX {
+        ids.insert(call.id);
+    }
+}
+
+/// Whether this reply answers a bulk read (and forgets the call: bulk reads are unary).
+fn take_bulk_reply(bulk_ids: &Mutex<HashSet<u64>>, text: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Id {
+        id: u64,
+    }
+    let mut ids = lock(bulk_ids);
+    if ids.is_empty() {
+        return false;
+    }
+    serde_json::from_str::<Id>(text).is_ok_and(|reply| ids.remove(&reply.id))
 }
 
 fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
@@ -442,18 +516,28 @@ fn make_virtual_conn(
     conn_id: String,
     device: Option<String>,
     chunks: bool,
-    host_out: mpsc::Sender<Vec<u8>>,
+    host_out: HostOut,
 ) -> VirtualConn {
     let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
+    let bulk_ids = Arc::new(Mutex::new(HashSet::new()));
+    let replies_bulk = bulk_ids.clone();
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
     tokio::spawn(async move {
         while let Some(text) = srv_out_rx.recv().await {
+            let bulk = take_bulk_reply(&replies_bulk, &text);
             match reply_frames(&conn_id, chunks, text) {
                 Ok(frames) => {
+                    // A reply split into chunks stays on the control lane: the client
+                    // reassembles one chunked reply at a time, so two must not interleave.
+                    let lane = if bulk && frames.len() == 1 {
+                        &host_out.bulk
+                    } else {
+                        &host_out.control
+                    };
                     for frame in frames {
-                        if host_out.send(frame).await.is_err() {
+                        if lane.send(frame).await.is_err() {
                             return;
                         }
                     }
@@ -462,7 +546,7 @@ fn make_virtual_conn(
             }
         }
     });
-    VirtualConn { in_tx, device }
+    VirtualConn { in_tx, device, bulk_ids }
 }
 
 async fn host_session(
@@ -479,11 +563,14 @@ async fn host_session(
     if let Some(on_connected) = on_connected {
         on_connected();
     }
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (bulk_tx, bulk_rx) = mpsc::channel::<Vec<u8>>(BULK_QUEUE);
+    let (wire_tx, wire_rx) = mpsc::channel::<Vec<u8>>(1);
+    let out = HostOut { control: control_tx, bulk: bulk_tx };
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
     let transport = zeron_sync::socket::pump_with_timing(
         ws,
-        out_rx,
+        wire_rx,
         in_tx,
         WsMessage::Binary,
         binary_frame,
@@ -493,12 +580,13 @@ async fn host_session(
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+            handle_host_frame(&bytes, &mut conns, service, &out, on_nudge).await;
         }
     };
     tokio::select! {
         _ = transport => {},
         _ = dispatch => {},
+        _ = merge_lanes(control_rx, bulk_rx, wire_tx) => {},
     }
     Ok(())
 }
@@ -514,7 +602,7 @@ async fn handle_host_frame(
     bytes: &[u8],
     conns: &mut HashMap<String, VirtualConn>,
     service: &Arc<dyn RpcService>,
-    out_tx: &mpsc::Sender<Vec<u8>>,
+    out: &HostOut,
     on_nudge: &NudgeHandler,
 ) {
     let (header, payload) = match decode_device_frame(bytes) {
@@ -537,7 +625,7 @@ async fn handle_host_frame(
             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
             match encode_device_frame(&reply, &payload) {
                 Ok(frame) => {
-                    let _ = out_tx.send(frame).await;
+                    let _ = out.control.send(frame).await;
                 }
                 Err(err) => tracing::error!(error = %err, "device-room: echo encode failed"),
             }
@@ -559,7 +647,7 @@ async fn handle_host_frame(
                         &DeviceFrameHeader::new(&nudge.chat_id, "nudgeAck"),
                         &payload,
                     ) {
-                        let _ = out_tx.send(frame).await;
+                        let _ = out.control.send(frame).await;
                     }
                 }
             }
@@ -581,7 +669,7 @@ async fn handle_host_frame(
             from,
             device.clone(),
             chunks,
-            out_tx.clone(),
+            out.clone(),
         )
     });
     if conn.device != device {
@@ -589,6 +677,7 @@ async fn handle_host_frame(
         return;
     }
     let text = String::from_utf8_lossy(&payload).into_owned();
+    note_bulk_call(&conn.bulk_ids, &text);
     if conn.in_tx.send(text).await.is_err() {
         tracing::warn!("device-room: virtual conn dispatch loop gone");
     }
@@ -1416,7 +1505,9 @@ mod tests {
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let service: Arc<dyn RpcService> = Arc::new(Seen(seen.clone()));
-        let (out_tx, _out_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (control, _control_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (bulk, _bulk_rx) = mpsc::channel::<Vec<u8>>(16);
+        let out_tx = HostOut { control, bulk };
         let on_nudge: NudgeHandler = Arc::new(|_| true);
         let mut conns = HashMap::new();
         let frame = |from: &str, device: Option<&str>, id: u64| {
@@ -1440,6 +1531,97 @@ mod tests {
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(seen.contains(&crate::Caller::Peer { device: Some("device-a".into()) }), "{seen:?}");
         assert!(seen.contains(&crate::Caller::Peer { device: None }), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn bulk_frames_wait_behind_control_frames() {
+        let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (bulk_tx, bulk_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (wire_tx, mut wire_rx) = mpsc::channel::<Vec<u8>>(1);
+        for n in 1..=3u8 {
+            bulk_tx.send(vec![b'b', n]).await.unwrap();
+        }
+        control_tx.send(vec![b'c', 1]).await.unwrap();
+        tokio::spawn(merge_lanes(control_rx, bulk_rx, wire_tx));
+        assert_eq!(wire_rx.recv().await.unwrap(), vec![b'c', 1], "control goes out first");
+        // The merger has handed the writer one bulk frame; a control frame sent now
+        // is next, not behind the rest of the bulk queue.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        control_tx.send(vec![b'c', 2]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let order: Vec<Vec<u8>> = [
+            wire_rx.recv().await.unwrap(),
+            wire_rx.recv().await.unwrap(),
+            wire_rx.recv().await.unwrap(),
+            wire_rx.recv().await.unwrap(),
+        ]
+        .into();
+        assert_eq!(
+            order,
+            vec![vec![b'b', 1], vec![b'c', 2], vec![b'b', 2], vec![b'b', 3]]
+        );
+        drop((control_tx, bulk_tx));
+        assert!(wire_rx.recv().await.is_none(), "the merger ends with its lanes");
+    }
+
+    #[tokio::test]
+    async fn only_a_one_frame_reply_to_a_bulk_read_takes_the_low_lane() {
+        use crate::{RpcReply, RpcService, methods};
+
+        struct Reads;
+        #[async_trait::async_trait]
+        impl RpcService for Reads {
+            async fn handle(&self, method: &str, _params: serde_json::Value) -> Result<RpcReply, crate::RpcError> {
+                if method == methods::READ_ATTACHMENT_CHUNK {
+                    // Too big for one relay frame: it goes out in chunks.
+                    return Ok(RpcReply::Value(serde_json::json!("x".repeat(RPC_CHUNK_BYTES + 10))));
+                }
+                Ok(RpcReply::Value(serde_json::json!(method)))
+            }
+        }
+
+        let service: Arc<dyn RpcService> = Arc::new(Reads);
+        let (control, mut control_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (bulk, mut bulk_rx) = mpsc::channel::<Vec<u8>>(16);
+        let out = HostOut { control, bulk };
+        let on_nudge: NudgeHandler = Arc::new(|_| true);
+        let mut conns = HashMap::new();
+        let call = |id: u64, method: &str| {
+            let mut header = DeviceFrameHeader::new(RPC_CHUNKS_STREAM, RPC_KIND);
+            header.from = Some("c1".into());
+            let call = serde_json::json!({"id": id, "method": method, "params": {}}).to_string();
+            encode_device_frame(&header, call.as_bytes()).unwrap()
+        };
+        let reply_id = |frame: Vec<u8>| {
+            let (_, payload) = decode_device_frame(&frame).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["id"].as_u64().unwrap()
+        };
+
+        handle_host_frame(&call(1, methods::READ_CHAT_VIDEO_RANGE), &mut conns, &service, &out, &on_nudge).await;
+        assert_eq!(reply_id(bulk_rx.recv().await.unwrap()), 1, "a range read's reply is bulk");
+        handle_host_frame(&call(2, "ListPlugins"), &mut conns, &service, &out, &on_nudge).await;
+        assert_eq!(reply_id(control_rx.recv().await.unwrap()), 2, "anything else is control");
+        handle_host_frame(&call(3, methods::READ_CHAT_IMAGE_CHUNK), &mut conns, &service, &out, &on_nudge).await;
+        assert_eq!(reply_id(bulk_rx.recv().await.unwrap()), 3);
+
+        handle_host_frame(&call(4, methods::READ_ATTACHMENT_CHUNK), &mut conns, &service, &out, &on_nudge).await;
+        for _ in 0..2 {
+            let (header, _) = decode_device_frame(&control_rx.recv().await.unwrap()).unwrap();
+            assert_eq!(header.k, RPC_CHUNK_KIND, "a chunked reply keeps its chunks together on control");
+        }
+        assert!(bulk_rx.try_recv().is_err());
+        assert!(conns["c1"].bulk_ids.lock().unwrap().is_empty(), "answered reads are forgotten");
+    }
+
+    #[test]
+    fn a_cancelled_bulk_read_is_forgotten() {
+        let ids = Mutex::new(HashSet::new());
+        note_bulk_call(&ids, r#"{"id":7,"method":"ReadChatVideoRange","params":{}}"#);
+        note_bulk_call(&ids, r#"{"id":8,"method":"ListPlugins"}"#);
+        assert_eq!(*ids.lock().unwrap(), HashSet::from([7]));
+        note_bulk_call(&ids, r#"{"id":7,"cancel":true}"#);
+        assert!(ids.lock().unwrap().is_empty());
+        assert!(!take_bulk_reply(&ids, r#"{"id":7,"ok":1}"#));
     }
 
     #[test]
