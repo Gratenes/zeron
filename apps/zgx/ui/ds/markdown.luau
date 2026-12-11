@@ -1547,18 +1547,13 @@ local function kept<T>(key: string): { get: (string) -> T?, set: (string, T) -> 
 		if now[k] == nil then
 			if count >= KEPT_MOST then
 				now, older, count = {}, now, 0
+				carried:set({})
 			end
 			count += 1
 		end
 		now[k] = value
+		carried:set_key(k, value)
 	end
-	ui.on_cleanup(function()
-		local all = table.clone(older)
-		for k, value in now do
-			all[k] = value
-		end
-		carried:set(all)
-	end)
 	return {
 		get = function(k: string): T?
 			local value = now[k]
@@ -1576,8 +1571,8 @@ end
 local HEIGHTS = kept("markdown_window_heights") :: { get: (string) -> number?, set: (string, number) -> () }
 local NEAR = kept("markdown_window_near") :: { get: (string) -> boolean?, set: (string, boolean) -> () }
 local EMPTY_BLOCKS: { MarkdownBlock } = {}
-local OVERSCAN = 600
-local CHUNK = 16
+local OVERSCAN = 800
+local CHUNK = 4
 
 local function estimate(b: any): number
 	local function chars(runs: any): number
@@ -1633,6 +1628,7 @@ local function estimate(b: any): number
 end
 
 local top_lists = 0
+local free_lists: { number } = {}
 local function own_list(): State<{ any }>
 	local ok, made = pcall(function(): State<{ any }>
 		return ui.use_state({} :: { any })
@@ -1640,9 +1636,17 @@ local function own_list(): State<{ any }>
 	if ok then
 		return made
 	end
-	top_lists += 1
-	local list = ui.state(`markdown_blocks_{top_lists}`, {} :: { any })
+	local id = table.remove(free_lists)
+	if not id then
+		top_lists += 1
+		id = top_lists
+	end
+	local list = ui.state(`markdown_blocks_{id}`, {} :: { any })
 	list:set({})
+	pcall(ui.on_cleanup, function()
+		list:set({})
+		table.insert(free_lists, id)
+	end)
 	return list
 end
 
@@ -1786,6 +1790,11 @@ return function(props: Props): Node
 		local r = ui.ref()
 		local returning = false
 		local seen: boolean? = nil
+		local flips = 0
+		local flip_reset = false
+		local latched = ui.use_state(false)
+		local latched_off, latched_vw, latched_vh = 0, 0, 0
+		local viewport_moved = false
 		local function judge(): boolean
 			if seen == nil then
 				return near:peek()
@@ -1793,7 +1802,47 @@ return function(props: Props): Node
 			local live = w.live
 			local c = if find then find.current() else nil
 			local holds = c ~= nil and find ~= nil and c.key == w.key and (c.block - 1) // CHUNK + 1 == at
-			local shows = (live ~= nil and live() and last()) or holds or seen :: boolean
+			local raw_shows = (live ~= nil and live() and last()) or holds or seen :: boolean
+			local shows = raw_shows
+			if near:peek() ~= shows then
+				flips += 1
+				if not flip_reset then
+					flip_reset = true
+					ui.after(0, function()
+						flips = 0
+						flip_reset = false
+						if latched:peek() then
+							local recheck = viewport_moved
+							viewport_moved = false
+							latched_off = w.offset:peek()
+							latched_vw = w.view.width or 0
+							latched_vh = w.view.height or 0
+							if recheck and seen == false then
+								latched:set(false)
+								judge()
+							end
+						else
+							viewport_moved = false
+						end
+					end)
+				end
+				if flips >= 6 then
+					shows = true
+					if not raw_shows then
+						latched_off = w.offset:peek()
+						latched_vw = w.view.width or 0
+						latched_vh = w.view.height or 0
+						viewport_moved = false
+						if not latched:peek() then
+							latched:set(true)
+						end
+					end
+				end
+			end
+			if raw_shows and latched:peek() then
+				viewport_moved = false
+				latched:set(false)
+			end
 			if NEAR.get(k) ~= shows then
 				NEAR.set(k, shows)
 			end
@@ -1803,6 +1852,24 @@ return function(props: Props): Node
 			end
 			return shows
 		end
+		ui.effect(function()
+			if not latched:get() then
+				return
+			end
+			local off = w.offset:get()
+			local vw, vh = w.view.width or 0, w.view.height or 0
+			local resized = math.abs(vw - latched_vw) >= 0.5 or math.abs(vh - latched_vh) >= 0.5
+			local scrolled = math.abs(off - latched_off) >= 0.5
+			if resized or scrolled then
+				if flips == 0 then
+					viewport_moved = false
+					latched:set(false)
+					judge()
+				elseif resized then
+					viewport_moved = true
+				end
+			end
+		end)
 		judges[at] = judge
 		return ui.div {
 			ref = r,
