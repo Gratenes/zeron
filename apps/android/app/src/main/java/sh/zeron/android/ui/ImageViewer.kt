@@ -27,7 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -43,11 +42,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import sh.zeron.android.design.ZIcons
+import sh.zeron.android.transcript.ChatImage
+import sh.zeron.android.transcript.rememberChatImagePainter
 import java.io.File
 import kotlin.math.abs
 
 @Composable
-fun ImageViewer(image: ImageBitmap, onDismiss: () -> Unit) {
+fun ImageViewer(image: ChatImage, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DialogSystemBars(lightIcons = true)
         val context = LocalContext.current
@@ -58,7 +59,7 @@ fun ImageViewer(image: ImageBitmap, onDismiss: () -> Unit) {
         val fade = (1f - abs(drag.value) / 900f).coerceIn(0.3f, 1f)
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = fade)).testTag("image-viewer")) {
             Image(
-                image,
+                rememberChatImagePainter(image),
                 contentDescription = "Image",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -126,14 +127,19 @@ fun ImageViewer(image: ImageBitmap, onDismiss: () -> Unit) {
     }
 }
 
-private suspend fun share(context: Context, image: ImageBitmap) {
+private suspend fun share(context: Context, image: ChatImage) {
     val file = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-        File(dir, "image.png").also { f -> f.outputStream().use { image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        val animation = image.animation
+        if (animation != null) {
+            File(dir, "image.${image.mimeType.substringAfter('/')}").also { it.writeBytes(animation) }
+        } else {
+            File(dir, "image.png").also { f -> f.outputStream().use { image.still.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        }
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     val send = Intent(Intent.ACTION_SEND)
-        .setType("image/png")
+        .setType(image.mimeType)
         .putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(null, uri)

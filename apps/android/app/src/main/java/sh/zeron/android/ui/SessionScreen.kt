@@ -1,7 +1,6 @@
 package sh.zeron.android.ui
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -56,14 +55,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
@@ -84,6 +81,8 @@ import kotlinx.coroutines.withContext
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.Geist
 import sh.zeron.android.design.GeistMono
+import sh.zeron.android.transcript.AnimatedImages
+import sh.zeron.android.transcript.ChatImage
 import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
@@ -162,13 +161,13 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    var viewing by remember { mutableStateOf<ChatImage?>(null) }
     val actions = remember(chatId) {
-        suspend fun load(ref: String): ImageBitmap? {
+        suspend fun load(ref: String): ChatImage? {
             val device = handle.composer().host.deviceId
             return runCatching {
                 val bytes = core.readAttachment(device, ref)
-                withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+                withContext(Dispatchers.Default) { AnimatedImages.decode(bytes) }
             }.getOrNull()
         }
         val open: (String) -> Unit = { ref -> scope.launch { load(ref)?.let { viewing = it } } }
