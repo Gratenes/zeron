@@ -113,6 +113,7 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
             )
         }
         is WidgetKind.Image -> RemoteImage(kind.reference, w, actions) { state.uploadProgress }
+        is WidgetKind.Video -> VideoWidget(kind, w, actions)
         WidgetKind.Spinner -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
         is WidgetKind.Working -> WorkingIndicator(kind.sinceMs, kind.streaming, palette)
         is WidgetKind.Detail -> Tap("${kind.title} details") { actions.showText(kind.title, w.payload ?: "", true) }

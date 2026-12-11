@@ -23,8 +23,12 @@ onnxruntime = "1.32.0"
 
 # Shizuku (rikka): the phone tools can run a few typed shell actions through it when the person starts it.
 shizuku = "13.1.5"
+# Fork (inline video): ExoPlayer streams shown videos over the relay.
+media3 = "1.11.1"
 
 [libraries]
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version = "1.0.1" }

@@ -85,10 +85,12 @@ import sh.zeron.android.design.Geist
 import sh.zeron.android.design.GeistMono
 import sh.zeron.android.transcript.AnimatedImages
 import sh.zeron.android.transcript.ChatImage
+import sh.zeron.android.transcript.RangeBytes
 import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
 import sh.zeron.android.transcript.ImageLoad
+import sh.zeron.android.transcript.VideoSource
 import uniffi.zeron_core.ComposerState
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.SendState
@@ -193,6 +195,11 @@ fun SessionScreen(
             openImage = open,
             openSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
             act = { action -> if (action == "sign-in") signInTarget(model, chatId)?.let { onOpenAccounts(it, true) } },
+            video = VideoSource(chatId) { path, offset, length ->
+                val device = handle.composer().host.deviceId
+                val chunk = core.readVideoRange(device, chatId, path, offset.toULong(), length.toULong())
+                RangeBytes(chunk.data, chunk.offset.toLong(), chunk.size.toLong())
+            },
         )
     }
     val draft = remember(chatId) { ComposerModel(model.drafts.load(chatId)) }

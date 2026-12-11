@@ -177,6 +177,8 @@ pub enum WidgetKind {
     Disclosure { expanded: bool },
     ToolStatus { running: bool, failed: bool },
     Image { reference: String },
+    /// Fork (inline video): a poster the reader taps to stream `path` from the chat's device.
+    Video { poster: String, path: String, mime_type: String, bytes: u64, duration_ms: Option<u64> },
     Working { since_ms: Option<i64>, streaming: bool },
     Spinner,
     Detail { title: String },

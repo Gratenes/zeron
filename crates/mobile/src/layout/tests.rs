@@ -1507,3 +1507,54 @@ fn truncated_tool_diff_shows_truncation_notice() {
         d.text
     );
 }
+
+#[test]
+fn a_shown_video_is_a_poster_widget_in_the_clips_aspect() {
+    let mut w = worker(390.0);
+    let video = |width: Option<u32>, height: Option<u32>| MessagePart::Image {
+        id: format!("v{width:?}"),
+        path: "/u/img_a-image.jpg".into(),
+        name: "clip.jpg".into(),
+        mime_type: "image/jpeg".into(),
+        video: Some(zeron_proto::VideoInfo {
+            path: "/u/img_a-video.mp4".into(),
+            mime_type: "video/mp4".into(),
+            bytes: 2_048_000,
+            duration_ms: Some(4_000),
+            width,
+            height,
+        }),
+    };
+    w.input = TranscriptInput {
+        entries: vec![Arc::new(SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts: vec![video(Some(1920), Some(1080)), video(Some(1080), Some(1920)), video(None, None)],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let videos: Vec<(f32, f32)> = (0..frame.row_count())
+        .filter_map(|i| frame.display(i))
+        .flat_map(|d| d.widgets.into_iter())
+        .filter_map(|w| match &w.kind {
+            display::WidgetKind::Video { poster, path, bytes, duration_ms, .. } => {
+                assert_eq!(poster, "/u/img_a-image.jpg");
+                assert_eq!(path, "/u/img_a-video.mp4");
+                assert_eq!((*bytes, *duration_ms), (2_048_000, Some(4_000)));
+                Some((w.w, w.h))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(videos.len(), 3, "{videos:?}");
+    let (wide, tall, unknown) = (videos[0], videos[1], videos[2]);
+    assert!((wide.0 / wide.1 - 16.0 / 9.0).abs() < 0.02, "{wide:?}");
+    assert!(tall.1 > tall.0 && tall.1 <= 400.0 + 0.5, "a portrait clip is capped in height: {tall:?}");
+    assert!((unknown.0 / unknown.1 - 16.0 / 9.0).abs() < 0.02, "16:9 when the size isn't known: {unknown:?}");
+}

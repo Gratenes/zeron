@@ -89,6 +89,8 @@ pub(crate) enum Content {
     Notice(Notice),
     Caption { text: PText, pending: bool },
     Image { reference: String },
+    /// Fork (inline video): a shown video's poster, tapped to play.
+    Video { poster: String, video: zeron_proto::VideoInfo },
     Working { since_ms: Option<i64>, streaming: bool },
     Visual(Arc<crate::visual::VisualSlot>),
 }
@@ -139,6 +141,8 @@ pub(crate) mod geom {
     pub const NOTICE_BUTTON: f32 = 32.0;
     pub const NOTICE_BUTTON_W: f32 = 80.0;
     pub const IMAGE: f32 = 260.0;
+    pub const VIDEO_W: f32 = 300.0;
+    pub const VIDEO_MAX_H: f32 = 400.0;
     pub const WORKING: f32 = 36.0;
     pub const VISUAL_LOADING: f32 = 18.0;
 }
@@ -452,14 +456,18 @@ impl RowBuilder {
                                 rows.push(Placed { core: core.clone(), gap });
                             }
                         }
-                        MessagePart::Image { id, path, .. } => {
+                        MessagePart::Image { id, path, video, .. } => {
                             let gap = gap_for(&rows, false);
+                            let content = match video {
+                                Some(video) => Content::Video { poster: path.clone(), video: video.clone() },
+                                None => Content::Image { reference: path.clone() },
+                            };
                             let core = Arc::new(RowCore {
                                 key: row_key(&format!("{}#{}", entry.id, id)),
                                 version: next_version(),
                                 kind: RowKind::Image,
                                 entry_id: Arc::from(entry.id.as_str()),
-                                content: Content::Image { reference: path.clone() },
+                                content,
                                 copy_text: String::new(),
                             });
                             rows.push(Placed { core, gap });
@@ -1102,6 +1110,24 @@ pub(crate) fn place_row(
             }
             side
         }
+        Content::Video { poster, video } => {
+            let (w, h) = video_box(px, cw, video);
+            if let Some(out) = out {
+                out.fill(x, top, w, h, px.v(14.0), ColorRole::ChipBackground);
+                out.widget(
+                    WidgetKind::Video {
+                        poster: poster.clone(),
+                        path: video.path.clone(),
+                        mime_type: video.mime_type.clone(),
+                        bytes: video.bytes,
+                        duration_ms: video.duration_ms,
+                    },
+                    (x, top, w, h),
+                    None,
+                );
+            }
+            h
+        }
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
             if let Some(out) = out {
@@ -1254,6 +1280,23 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Caption { text, .. } => text.p.heap_bytes(),
         Content::Notice(n) => n.text.p.heap_bytes(),
         Content::Image { reference } => reference.len(),
+        Content::Video { poster, video } => poster.len() + video.path.len() + video.mime_type.len(),
         Content::Working { .. } | Content::Visual(_) => 0,
     }
+}
+
+/// Fork (inline video): a video's box in the transcript, in the clip's aspect when known.
+pub(crate) fn video_box(px: Px, cw: f32, video: &zeron_proto::VideoInfo) -> (f32, f32) {
+    use geom::{VIDEO_MAX_H, VIDEO_W};
+    let aspect = match (video.width, video.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(0.5, 2.4),
+        _ => 16.0 / 9.0,
+    };
+    let mut w = px.v(VIDEO_W).min(cw);
+    let mut h = w / aspect;
+    if h > px.v(VIDEO_MAX_H) {
+        h = px.v(VIDEO_MAX_H);
+        w = h * aspect;
+    }
+    (w, h)
 }

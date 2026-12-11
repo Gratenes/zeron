@@ -276,6 +276,16 @@ final class RowView: UIView {
                     self.delegate?.rowView(self, toggleDetail: detail, open: open)
                 }, for: .touchUpInside)
                 view = b
+            case let .video(poster, _, _, _, _):
+                // Fork (inline video): iOS shows the poster as a still; playback is Android and desktop only.
+                let iv = UIImageView()
+                iv.contentMode = .scaleAspectFill
+                iv.clipsToBounds = true
+                iv.layer.cornerRadius = 14
+                iv.layer.cornerCurve = .continuous
+                iv.accessibilityTraits = .image
+                delegate?.rowView(self, imageFor: poster, into: iv)
+                view = iv
             case let .action(action, label):
                 var c = UIButton.Configuration.filled()
                 c.title = label

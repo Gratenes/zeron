@@ -1010,3 +1010,12 @@ pub struct PushPrefs {
     pub input: bool,
     pub failed: bool,
 }
+
+/// Fork (inline video): one range of a shown video.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VideoChunk {
+    pub data: Vec<u8>,
+    pub offset: u64,
+    /// The whole video's size.
+    pub size: u64,
+}

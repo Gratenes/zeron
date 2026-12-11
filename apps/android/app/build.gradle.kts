@@ -142,6 +142,8 @@ dependencies {
     implementation(libs.webrtc)
     // The ONNX Runtime library local-asr loads (its libonnxruntime.so); the Java API is unused.
     implementation(libs.onnxruntime.android)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.androidx.car.app)

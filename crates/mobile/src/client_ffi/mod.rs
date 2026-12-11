@@ -466,6 +466,30 @@ impl CoreClient {
         .await
     }
 
+    /// Fork (inline video): bytes `offset..offset+length` (at most 512 KiB) of a video shown
+    /// in `chat_id` on `device_id`, with the video's whole size.
+    pub async fn read_video_range(
+        &self,
+        device_id: String,
+        chat_id: String,
+        path: String,
+        offset: u64,
+        length: u64,
+    ) -> CoreResult<VideoChunk> {
+        let client = self.client.clone();
+        let range = on_runtime(async move {
+            client
+                .read_video_range(&device_id, &chat_id, &path, offset, length)
+                .await
+        })
+        .await?;
+        Ok(VideoChunk {
+            data: range.data,
+            offset: range.offset,
+            size: range.size,
+        })
+    }
+
     pub async fn read_attachment(&self, device_id: String, path: String) -> CoreResult<Vec<u8>> {
         let client = self.client.clone();
         let bytes =

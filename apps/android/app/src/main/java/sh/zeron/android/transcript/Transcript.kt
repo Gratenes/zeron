@@ -78,6 +78,8 @@ class TranscriptActions(
     val openImage: (String) -> Unit = {},
     val openSubagent: (docId: String, title: String, running: Boolean) -> Unit = { _, _, _ -> },
     val act: (String) -> Unit = {},
+    /** Fork (inline video): where shown videos stream from; null where videos can't play. */
+    val video: VideoSource? = null,
 )
 
 private const val OVERSCAN = 700f
