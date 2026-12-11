@@ -603,10 +603,10 @@ rust = [["zeron-engine", "every_account_full_never_falls_back_to_a_dead_live_log
 
 [[feature]]
 id = "inline-video"
-title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤256 KiB ReadChatVideoRange calls, and bulk read replies take a low-priority lane on the host socket; zgx opens it in the system player (Android plays it inline on android-mine)"
+title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤256 KiB ReadChatVideoRange calls (zgx paces them like attachment reads), and bulk read replies take a low-priority lane on the host socket; zgx opens it in the system player (Android plays it inline on android-mine)"
 owner = "Inline video (fork-only) (267d08fe)"
 branch = "inline-video-pc"
-commits = ["37ae23d00", "a0e41cf91", "cf312e914"]
+commits = ["b79b33780", "02912356b", "c3a3f2dc7", "0822e8e84"]
 markers = [
   ["crates/rpc/src/lib.rs", '"ReadChatVideoRange"'],
   ["crates/rpc/src/lib.rs", '"PublishVideo"'],
