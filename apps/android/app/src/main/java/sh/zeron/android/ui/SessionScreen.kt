@@ -2,6 +2,7 @@ package sh.zeron.android.ui
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
@@ -12,6 +13,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.animateColorAsState
+import sh.zeron.android.core.autoLoadCap
 import sh.zeron.android.design.ZIcon
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -87,6 +89,7 @@ import sh.zeron.android.design.GeistMono
 import sh.zeron.android.transcript.Transcript
 import sh.zeron.android.transcript.TranscriptActions
 import sh.zeron.android.transcript.TranscriptState
+import sh.zeron.android.transcript.ImageLoad
 import uniffi.zeron_core.ComposerState
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.SendState
@@ -164,14 +167,17 @@ fun SessionScreen(
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     val actions = remember(chatId) {
-        suspend fun load(ref: String): ImageBitmap? {
+        suspend fun load(ref: String, tapped: Boolean): ImageLoad {
             val device = handle.composer().host.deviceId
-            return runCatching {
-                val bytes = core.readAttachment(device, ref)
+            val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
+            return runCatching<ImageLoad> {
+                val read = core.readAttachmentCapped(device, ref, autoLoadCap(metered, tapped))
+                val bytes = read.data ?: return@runCatching ImageLoad.Deferred(read.size?.toLong())
                 withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-            }.getOrNull()
+                    ?.let { ImageLoad.Ready(it) } ?: ImageLoad.Failed
+            }.getOrDefault(ImageLoad.Failed)
         }
-        val open: (String) -> Unit = { ref -> scope.launch { load(ref)?.let { viewing = it } } }
+        val open: (String) -> Unit = { ref -> scope.launch { (load(ref, true) as? ImageLoad.Ready)?.let { viewing = it.image } } }
         TranscriptActions(
             openUrl = { url ->
                 val uri = Uri.parse(url)
