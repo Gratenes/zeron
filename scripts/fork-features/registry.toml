@@ -600,3 +600,22 @@ markers = [
 ]
 rust = [["zeron-engine", "every_account_full_never_falls_back_to_a_dead_live_login"], ["zeron-engine", "a_real_reply_with_room_beats_stale_full_usage_numbers"], ["zeron-engine", "a_cleared_limit_is_picked_again_at_once"], ["zeron-engine", "a_persons_pin_is_not_passed_over_for_usage_numbers_alone"]]
 
+
+[[feature]]
+id = "inline-video"
+title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤512 KiB ReadChatVideoRange calls; zgx opens it in the system player (Android plays it inline on android-mine)"
+owner = "Inline video (fork-only) (267d08fe)"
+branch = "inline-video-pc"
+commits = ["20e381075", "f3ee238ad"]
+markers = [
+  ["crates/rpc/src/lib.rs", '"ReadChatVideoRange"'],
+  ["crates/rpc/src/lib.rs", '"PublishVideo"'],
+  ["crates/engine/src/rpc.rs", 'methods::READ_CHAT_VIDEO_RANGE =>'],
+  ["crates/engine/src/rpc.rs", '\| methods::READ_CHAT_VIDEO_RANGE'],
+  ["crates/mcp/src/tools.rs", 'SHOW_VIDEO => self\.show_video'],
+  ["crates/doc/src/schema.rs", 'video: video\.filter\(valid_video\)'],
+  ["apps/zgx/src/files.rs", '"files\.open_video"'],
+  ["apps/zgx/ui/ds/transcript.luau", 'ReplyPicture\.VideoLine'],
+]
+luau = ["a shown video"]
+rust = [["zeron-engine", "shown_video"], ["zeron-mcp", "show_video_hands_the_engine_an_absolute_path"], ["zeron-zgx", "video_fetch"]]
