@@ -1711,6 +1711,26 @@ impl Client {
         }
     }
 
+    /// Fork (inline video): bytes `offset..offset+length` (at most 512 KiB) of a video
+    /// shown in `chat_id` on `device_id`, and the video's whole size.
+    pub async fn read_video_range(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<VideoRange> {
+        match self.inner.backend() {
+            Backend::Demo(demo) => demo.read_video_range(path, offset, length),
+            Backend::Live(live) => {
+                live.relay
+                    .read_video_range(device_id, chat_id, path, offset, length)
+                    .await
+            }
+        }
+    }
+
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
         match self.read_attachment_capped(device_id, path, None).await? {
             AttachmentRead::Bytes(bytes) => Ok(bytes),
@@ -1987,4 +2007,13 @@ mod tests {
         assert_eq!(pending, 0);
         assert_eq!(title.as_deref(), Some("title 19"));
     }
+}
+
+/// Fork (inline video): one range of a shown video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoRange {
+    pub data: Vec<u8>,
+    pub offset: u64,
+    /// The whole video's size.
+    pub size: u64,
 }

@@ -443,6 +443,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                     path,
                     name,
                     mime_type: String::new(),
+                    video: None,
                 });
             }
             events

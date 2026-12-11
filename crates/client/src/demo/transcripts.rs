@@ -289,7 +289,30 @@ pub(crate) const DEMO_IMAGES: &[(&str, u32, u32, u32)] = &[
     ),
     ("/Users/dev/.zeron/uploads/scroll-tall.png", 400, 800, 2),
     ("/Users/dev/.zeron/uploads/square.png", 600, 600, 3),
+    (DEMO_VIDEO_POSTER, 320, 180, 4),
 ];
+
+/// Fork (inline video): a shown video in the demo transcript, served from `clip.mp4`.
+pub(crate) const DEMO_VIDEO_POSTER: &str = "/Users/dev/.zeron/uploads/img_demo-image.png";
+pub(crate) const DEMO_VIDEO: &str = "/Users/dev/.zeron/uploads/img_demo-video.mp4";
+pub(crate) const DEMO_VIDEO_BYTES: &[u8] = include_bytes!("clip.mp4");
+
+fn demo_video(id: &str) -> MessagePart {
+    MessagePart::Image {
+        id: id.into(),
+        path: DEMO_VIDEO_POSTER.into(),
+        name: "veil-fade.png".into(),
+        mime_type: "image/png".into(),
+        video: Some(zeron_proto::VideoInfo {
+            path: DEMO_VIDEO.into(),
+            mime_type: "video/mp4".into(),
+            bytes: DEMO_VIDEO_BYTES.len() as u64,
+            duration_ms: Some(4_000),
+            width: Some(320),
+            height: Some(180),
+        }),
+    }
+}
 
 const VEIL_PLAN: &str = r#"## Veil port plan
 
@@ -457,6 +480,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     Some("** BUILD SUCCEEDED **"),
                 ),
                 text("t1", VEIL_IMPL),
+                demo_video("v1"),
             ],
         ),
         user(

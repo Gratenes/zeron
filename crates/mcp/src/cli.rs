@@ -1270,7 +1270,7 @@ fn resolve_cli_relative_tool_paths(tool: &str, arguments: &mut Value) {
             .then(|| cwd.join(p).to_string_lossy().into_owned())
     };
     match tool {
-        "show_image" => {
+        "show_image" | "show_video" => {
             if let Some(obj) = arguments.as_object_mut()
                 && let Some(raw) = obj.get("path").and_then(Value::as_str).map(str::to_owned)
                 && let Some(abs) = resolve(&raw)

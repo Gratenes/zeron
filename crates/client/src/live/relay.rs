@@ -301,6 +301,37 @@ impl Relay {
             })
     }
 
+    /// Fork (inline video): one bounded range of a video shown in a chat on `device_id`.
+    pub(crate) async fn read_video_range(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<crate::client::VideoRange> {
+        let reply = self
+            .call(
+                device_id,
+                methods::READ_CHAT_VIDEO_RANGE,
+                json!({ "chatId": chat_id, "path": path, "offset": offset, "length": length }),
+            )
+            .await?;
+        let data = reply
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        Ok(crate::client::VideoRange {
+            data: b64::decode(data)
+                .ok_or_else(|| ClientError::HostError("bad video range".into()))?,
+            offset: reply.get("offset").and_then(Value::as_u64).unwrap_or(offset),
+            size: reply
+                .get("size")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| ClientError::HostError("video range has no size".into()))?,
+        })
+    }
+
     pub(crate) fn clear_unsupported(&self) {
         lock(&self.unsupported).clear();
     }

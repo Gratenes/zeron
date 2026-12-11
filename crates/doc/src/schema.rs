@@ -54,6 +54,8 @@ struct DocPartJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    video: Option<zeron_proto::VideoInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning: Option<String>,
@@ -124,12 +126,14 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             path,
             name,
             mime_type,
+            video,
         } => DocPartJson {
             id: id.clone(),
             kind: "image".into(),
             path: Some(path.clone()),
             name: Some(name.clone()),
             mime_type: Some(mime_type.clone()),
+            video: video.clone(),
             ..Default::default()
         },
         MessagePart::Visual { id, path, title } => DocPartJson {
@@ -255,7 +259,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
 
 fn from_doc_part(p: DocPartJson) -> MessagePart {
     match p.kind.as_str() {
-        "image" => image_part(p.id, p.path, p.name, p.mime_type),
+        "image" => image_part(p.id, p.path, p.name, p.mime_type, p.video),
         "visual" => match p.path.filter(|path| !path.is_empty()) {
             Some(path) => MessagePart::Visual {
                 id: p.id,
@@ -345,6 +349,7 @@ fn image_part(
     path: Option<String>,
     name: Option<String>,
     mime_type: Option<String>,
+    video: Option<zeron_proto::VideoInfo>,
 ) -> MessagePart {
     match (path, name, mime_type) {
         (Some(path), Some(name), Some(mime_type))
@@ -360,6 +365,7 @@ fn image_part(
                 path,
                 name,
                 mime_type,
+                video: video.filter(valid_video),
             }
         }
         _ => MessagePart::Error {
@@ -367,6 +373,10 @@ fn image_part(
             message: "Generated image unavailable".into(),
         },
     }
+}
+
+fn valid_video(video: &zeron_proto::VideoInfo) -> bool {
+    !video.path.is_empty() && zeron_proto::VIDEO_MIME_TYPES.contains(&video.mime_type.as_str())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1461,6 +1471,12 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
             map.insert(key, value.as_str())?;
         }
     }
+    if let Some(video) = &doc_part.video {
+        map.insert(
+            "video",
+            loro_value_from_json(&serde_json::to_value(video).unwrap_or_default()),
+        )?;
+    }
     if let Some(call) = &doc_part.call {
         map.insert("call", loro_value_from_json(call))?;
     }
@@ -1657,6 +1673,8 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
             field("path"),
             field("name"),
             field("mimeType"),
+            obj.get("video")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
         ));
     }
     if let Some(reasoning) = obj.get("reasoning").and_then(|x| x.as_str()) {
@@ -1986,6 +2004,12 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
         }
+    }
+    if let Some(video) = &doc_part.video {
+        map.insert(
+            "video",
+            loro_value_from_json(&serde_json::to_value(video).unwrap_or_default()),
+        )?;
     }
     if let Some(call) = &doc_part.call {
         map.insert("call", loro_value_from_json(call))?;
@@ -2663,6 +2687,7 @@ mod tests {
             path: "/uploads/a.png".into(),
             name: "generated.png".into(),
             mime_type: "image/png".into(),
+            video: None,
         };
         fold_event_into_parts(&mut parts, &event);
         writer.sync(&parts).unwrap();

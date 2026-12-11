@@ -645,6 +645,30 @@ struct PublishVisualParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PublishVideoParams {
+    chat_id: String,
+    path: String,
+    name: String,
+    #[serde(default)]
+    transcode: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadChatVideoRangeParams {
+    chat_id: String,
+    path: String,
+    offset: u64,
+    #[serde(default = "default_video_range")]
+    length: u64,
+}
+
+fn default_video_range() -> u64 {
+    256 * 1024
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PublishImageParams {
     chat_id: String,
     name: String,
@@ -2635,6 +2659,7 @@ fn forwardable(method: &str) -> bool {
             | methods::UPLOAD_COMMIT
             | methods::READ_ATTACHMENT_CHUNK
             | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_CHAT_VIDEO_RANGE
             | methods::READ_TOOL_OUTPUT
             | methods::UPDATE_STATUS
             | methods::APPLY_UPDATE
@@ -6080,6 +6105,7 @@ impl RpcService for EngineRpc {
                     path: image.path.clone(),
                     name: image.name.clone(),
                     mime_type: image.mime_type.clone(),
+                    video: None,
                 };
                 if !self.sessions.inject_event(&p.chat_id, event) {
                     let _ = std::fs::remove_file(&image.path);
@@ -6091,6 +6117,74 @@ impl RpcService for EngineRpc {
                     "mimeType": image.mime_type,
                     "bytes": image.size,
                 }))
+            }
+            methods::PUBLISH_VIDEO => {
+                let p: PublishVideoParams = parse_params(params)?;
+                if !self.sessions.has_run(&p.chat_id) {
+                    return Err(no_turn_for("show_video"));
+                }
+                let source = std::path::PathBuf::from(&p.path);
+                if !source.is_absolute() {
+                    return Err(RpcError::BadParams("the video path must be absolute".into()));
+                }
+                let id = format!("img:{}", crate::new_id());
+                let dir = self.uploads.dir().to_path_buf();
+                let (stored_id, name, transcode) = (id.clone(), p.name, p.transcode);
+                let shown = tokio::task::spawn_blocking(move || {
+                    let ffmpeg = crate::shown_video::Ffmpeg::find();
+                    crate::shown_video::store_shown_video(
+                        &dir,
+                        &stored_id,
+                        &name,
+                        &source,
+                        transcode,
+                        ffmpeg.as_ref(),
+                    )
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                let event = AgentEvent::GeneratedImage {
+                    id: id.clone(),
+                    path: shown.poster.path.clone(),
+                    name: shown.poster.name.clone(),
+                    mime_type: shown.poster.mime_type.clone(),
+                    video: Some(shown.video.clone()),
+                };
+                if !self.sessions.inject_event(&p.chat_id, event) {
+                    let _ = std::fs::remove_file(&shown.poster.path);
+                    let _ = std::fs::remove_file(&shown.video.path);
+                    return Err(no_turn_for("show_video"));
+                }
+                RpcReply::value(&serde_json::json!({
+                    "id": id,
+                    "mimeType": shown.video.mime_type,
+                    "bytes": shown.video.bytes,
+                    "durationMs": shown.video.duration_ms,
+                    "width": shown.video.width,
+                    "height": shown.video.height,
+                    "prepared": shown.prepared,
+                    "poster": if shown.ffmpeg { "frame" } else { "placeholder (ffmpeg not installed)" },
+                }))
+            }
+            methods::READ_CHAT_VIDEO_RANGE => {
+                let p: ReadChatVideoRangeParams = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                let dir = self.uploads.dir().to_path_buf();
+                let range = tokio::task::spawn_blocking(move || {
+                    crate::shown_video::read_video_range(&dir, &p.path, p.offset, p.length)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                RpcReply::value(&range)
             }
             methods::FETCH_TOOL_BLOB => {
                 let p: FetchToolBlobParams = parse_params(params)?;

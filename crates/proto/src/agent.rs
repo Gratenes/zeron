@@ -800,6 +800,32 @@ pub const IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const IMAGE_MAX_SIDE: u32 = 4096;
 const _: () = assert!(IMAGE_MAX_BYTES.div_ceil(3) * 4 + 64 * 1024 < 16 * 1024 * 1024);
 
+/// Largest video show_video keeps in a chat (fork: inline video). Videos are never sent
+/// whole: viewers stream them in ranges (`ReadChatVideoRange`).
+pub const VIDEO_MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// Largest range one `ReadChatVideoRange` call returns. 512 KiB raw is about 683 KiB of
+/// base64, which keeps any one relay frame far below the size that could hold the host's
+/// device socket near its 75 s liveness window, even on a slow uplink.
+pub const VIDEO_RANGE_MAX_BYTES: u64 = 512 * 1024;
+pub const VIDEO_MIME_TYPES: [&str; 3] = ["video/mp4", "video/webm", "video/quicktime"];
+
+/// A video shown in a chat. The message part that carries it is an image (the poster),
+/// so older clients still see a still frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInfo {
+    /// The video file on the device that holds the chat.
+    pub path: String,
+    pub mime_type: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
 pub fn valid_visual_asset_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -983,6 +1009,10 @@ pub enum AgentEvent {
         path: String,
         name: String,
         mime_type: String,
+        /// Set when this image is the poster frame of a shown video (fork: inline video).
+        /// Clients that don't know it still show the poster as a plain image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<VideoInfo>,
     },
     Visual {
         id: String,
@@ -1364,6 +1394,7 @@ mod generated_image_tests {
             path: "/uploads/generated.png".into(),
             name: "generated.png".into(),
             mime_type: "image/png".into(),
+            video: None,
         };
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["type"], "generatedImage");

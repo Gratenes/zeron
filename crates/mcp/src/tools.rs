@@ -347,6 +347,24 @@ fn catalog() -> Vec<ToolDef> {
         }),
     });
     tools.push(ToolDef {
+        name: SHOW_VIDEO,
+        description: SHOW_VIDEO_DESCRIPTION,
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The video file on this machine (MP4, MOV, or WebM), absolute or relative to your working directory."
+                },
+                "transcode": {
+                    "type": "boolean",
+                    "description": "Re-encode to at most 720p H.264 first (needs ffmpeg). Use it for clips over 100 MB, or in codecs phones may not play (HEVC, ProRes, AV1). Default false."
+                }
+            },
+            "required": ["path"]
+        }),
+    });
+    tools.push(ToolDef {
         name: WAIT_ON_BACKGROUND,
         description: WAIT_ON_BACKGROUND_DESCRIPTION,
         input_schema: json!({
@@ -441,6 +459,15 @@ struct ZeronCallArgs {
 const SHOW_VISUAL: &str = "show_visual";
 
 const SHOW_IMAGE: &str = "show_image";
+const SHOW_VIDEO: &str = "show_video";
+
+const SHOW_VIDEO_DESCRIPTION: &str = "\
+Show a video file (a screen recording, a rendered clip) inline in this chat, above your final \
+text reply; call it before writing that reply. MP4, MOV, or WebM, at most 100 MB (pass \
+`transcode: true` to shrink a larger clip to 720p H.264). Zeron copies the file into the chat and \
+shows a poster frame; the reader taps it to play, and it streams from this machine. The reader \
+already sees the poster, so the reply should not announce or describe the video: add only what \
+it doesn't show.";
 
 const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 
@@ -457,7 +484,8 @@ inside your turn instead.";
 const SHOW_IMAGE_DESCRIPTION: &str = "\
 Show an image file (a screenshot, a rendered chart or diagram, a photo) inline in this chat, above \
 your final text reply; call it before writing that reply, once per image, in the order they should \
-appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side. Zeron copies the file \
+appear. PNG, JPEG, WebP, or GIF, at most 10 MB and 4096 pixels on a side (a video file is passed \
+on to show_video). Zeron copies the file \
 into the chat, so it stays visible after the file changes or is deleted. The reader \
 already sees the image, so the reply should not announce or describe it: add only what the image \
 doesn't show.";
@@ -680,6 +708,13 @@ async fn read_visual_assets(
     Ok(out)
 }
 
+fn is_video_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".mp4", ".m4v", ".mov", ".webm"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 async fn read_image(path: &str, cwd: Option<&str>) -> anyhow::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt as _;
     use zeron_proto::IMAGE_MAX_BYTES;
@@ -709,6 +744,13 @@ async fn read_image(path: &str, cwd: Option<&str>) -> anyhow::Result<Vec<u8>> {
 #[derive(Deserialize)]
 struct ShowImageArgs {
     path: String,
+}
+
+#[derive(Deserialize)]
+struct ShowVideoArgs {
+    path: String,
+    #[serde(default)]
+    transcode: bool,
 }
 
 #[derive(Deserialize)]
@@ -1127,7 +1169,7 @@ impl Tools {
         tools
             .into_iter()
             .filter(|tool| match tool.name {
-                SHOW_VISUAL | SHOW_IMAGE => in_chat,
+                SHOW_VISUAL | SHOW_IMAGE | SHOW_VIDEO => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
@@ -1235,6 +1277,7 @@ impl Tools {
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
+            SHOW_VIDEO => self.show_video(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
             plugins::CREATE_PLUGIN => return self.create_plugin(args).await,
             plugins::LIST_PLUGINS => return self.list_plugins().await,
@@ -2201,6 +2244,14 @@ impl Tools {
             .clone()
             .context("show_image only works from an agent Zeron launched in a chat")?;
         let cwd = self.zeron.origin().cwd.as_deref();
+        if is_video_path(&args.path) {
+            return self
+                .show_video(ShowVideoArgs {
+                    path: args.path,
+                    transcode: false,
+                })
+                .await;
+        }
         let bytes = read_image(&args.path, cwd).await?;
         let name = std::path::Path::new(&args.path)
             .file_name()
@@ -2220,6 +2271,42 @@ impl Tools {
         Ok(json!({
             "image": shown,
             "message": "Shown to the reader above your reply. Don't mention or describe the image; reply with only what it doesn't already show.",
+        }))
+    }
+
+    async fn show_video(&self, args: ShowVideoArgs) -> anyhow::Result<Value> {
+        let chat_id = self
+            .zeron
+            .origin()
+            .chat_id
+            .clone()
+            .context("show_video only works from an agent Zeron launched in a chat")?;
+        let cwd = self.zeron.origin().cwd.as_deref();
+        let resolved = resolve_tool_path(&args.path, cwd);
+        let resolved = std::path::absolute(&resolved).unwrap_or(resolved);
+        let metadata = tokio::fs::metadata(&resolved)
+            .await
+            .with_context(|| format!("can't read {}", args.path))?;
+        anyhow::ensure!(metadata.is_file(), "{} is not a file", args.path);
+        let name = resolved
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "video".into());
+        let shown = self
+            .zeron
+            .call(
+                zeron_rpc::methods::PUBLISH_VIDEO,
+                json!({
+                    "chatId": chat_id,
+                    "path": resolved.to_string_lossy(),
+                    "name": name,
+                    "transcode": args.transcode,
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "video": shown,
+            "message": "Shown to the reader above your reply as a poster they tap to play. Don't mention or describe the video; reply with only what it doesn't already show.",
         }))
     }
 
@@ -2770,6 +2857,13 @@ mod tests {
                         .push((method.to_owned(), params.clone()));
                     RpcReply::Value(json!({ "id": "v:1", "title": params["title"] }))
                 }
+                methods::PUBLISH_VIDEO => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    RpcReply::Value(json!({ "id": "img:v", "mimeType": "video/mp4" }))
+                }
                 methods::PUBLISH_IMAGE => {
                     self.writes
                         .lock()
@@ -3094,6 +3188,56 @@ mod tests {
         assert_eq!(method, methods::PUBLISH_VISUAL);
         assert_eq!(params["chatId"], "chat-alpha-1");
         assert_eq!(params["script"], "return ui.text 'chart'");
+    }
+
+    #[tokio::test]
+    async fn show_video_hands_the_engine_an_absolute_path_from_inside_a_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("clip.mp4"), b"\0\0\0\x20ftypisom").unwrap();
+        let world = Arc::new(World::default());
+        let outside = tools(world.clone(), Origin::default());
+        assert!(!outside.has("show_video"));
+        let inside = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                cwd: Some(dir.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(inside.has("show_video"));
+        let shown = inside
+            .call("show_video", json!({ "path": "clip.mp4", "transcode": true }))
+            .await
+            .unwrap();
+        assert_eq!(shown["video"]["mimeType"], "video/mp4");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::PUBLISH_VIDEO);
+            assert_eq!(params["chatId"], "chat-alpha-1");
+            assert_eq!(params["name"], "clip.mp4");
+            assert_eq!(params["transcode"], true);
+            assert_eq!(
+                params["path"],
+                dir.path().join("clip.mp4").to_string_lossy().as_ref()
+            );
+        }
+        inside
+            .call("show_image", json!({ "path": "clip.mp4" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            world.writes.lock().unwrap().last().unwrap().0,
+            methods::PUBLISH_VIDEO,
+            "show_image passes a video on"
+        );
+        let missing = inside
+            .call("show_video", json!({ "path": "gone.mp4" }))
+            .await
+            .unwrap_err();
+        assert!(missing.contains("can't read gone.mp4"), "{missing}");
     }
 
     #[tokio::test]

@@ -83,6 +83,7 @@ pub mod wake_update;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
+pub mod shown_video;
 pub mod source_control;
 pub mod spaces;
 pub mod terminals;
