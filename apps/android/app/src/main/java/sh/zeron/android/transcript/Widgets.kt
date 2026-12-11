@@ -299,20 +299,41 @@ private val images = LruCache<String, ChatImage>(48)
 
 @Composable
 private fun RemoteImage(reference: String, w: Widget, actions: TranscriptActions, progress: () -> Double?) {
-    val image by produceState(images.get(reference), reference) {
-        if (value == null) value = actions.loadImage(reference)?.also { images.put(reference, it) }
+    var tapped by remember(reference) { mutableStateOf(false) }
+    val load by produceState<ImageLoad?>(images.get(reference)?.let { ImageLoad.Ready(it) }, reference, tapped) {
+        if (value !is ImageLoad.Ready) {
+            value = actions.loadImage(reference, tapped).also { if (it is ImageLoad.Ready) images.put(reference, it.image) }
+        }
     }
+    val image = (load as? ImageLoad.Ready)?.image
+    val deferred = load as? ImageLoad.Deferred
     val radius = if (minOf(w.w, w.h) > 120) 14.dp else 12.dp
     val pending = reference.startsWith("pending://")
     Box(
         Modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(radius))
-            .clickable(enabled = image != null && !pending, onClickLabel = "Open image") { actions.openImage(reference) },
+            .clickable(
+                enabled = (image != null || (deferred != null && !tapped)) && !pending,
+                onClickLabel = if (deferred != null) "Load image" else "Open image",
+            ) { if (image == null) tapped = true else actions.openImage(reference) },
         contentAlignment = Alignment.Center,
     ) {
         image?.let { Image(rememberChatImagePainter(it, maxSide = 1024), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             ?: Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh))
+        if (deferred != null) {
+            if (tapped) {
+                CircularProgressIndicator(Modifier.size(minOf(32f, minOf(w.w, w.h) * 0.4f).dp))
+            } else {
+                Text(
+                    sh.zeron.android.core.tapToLoadLabel(deferred.bytes),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
+        }
         val p = if (pending) progress() else null
         androidx.compose.animation.AnimatedVisibility(p != null, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)), contentAlignment = Alignment.Center) {
