@@ -20,6 +20,7 @@ const CHUNK_MORE: &str = "more";
 const CHUNK_LAST: &str = "last";
 const RPC_CHUNK_BYTES: usize = 512 << 10;
 const MAX_UNCHUNKED_REPLY_BYTES: usize = (16 << 20) - 4096;
+const _: () = assert!(zeron_proto::chunked_read::ATTACHMENT_CHUNK_MAX_REPLY_BYTES <= RPC_CHUNK_BYTES);
 const MAX_REASSEMBLED_BYTES: usize = 512 << 20;
 
 pub const HOST_OFFLINE: &str = "host_offline";
