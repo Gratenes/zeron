@@ -11,8 +11,8 @@ use std::task::Poll;
 
 use serde_json::Value as Json;
 
-/// Bytes per range: 512 KiB, the engine's cap per call.
-pub const RANGE: u64 = 512 * 1024;
+/// Bytes per range: the engine's cap per call, one relay frame.
+pub const RANGE: u64 = zeron_proto::VIDEO_RANGE_MAX_BYTES;
 /// Ranges in flight at once.
 pub const IN_FLIGHT: usize = 3;
 /// Never more than the engine keeps (100 MB).

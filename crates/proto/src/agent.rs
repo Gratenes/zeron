@@ -803,10 +803,10 @@ const _: () = assert!(IMAGE_MAX_BYTES.div_ceil(3) * 4 + 64 * 1024 < 16 * 1024 * 
 /// Largest video show_video keeps in a chat (fork: inline video). Videos are never sent
 /// whole: viewers stream them in ranges (`ReadChatVideoRange`).
 pub const VIDEO_MAX_BYTES: u64 = 100 * 1024 * 1024;
-/// Largest range one `ReadChatVideoRange` call returns. 512 KiB raw is about 683 KiB of
-/// base64, which keeps any one relay frame far below the size that could hold the host's
-/// device socket near its 75 s liveness window, even on a slow uplink.
-pub const VIDEO_RANGE_MAX_BYTES: u64 = 512 * 1024;
+/// Largest range one `ReadChatVideoRange` call returns. 256 KiB raw is about 342 KiB of
+/// base64, so a reply is always one relay frame (under `RPC_CHUNK_BYTES`), well below the
+/// size that could hold the host's device socket near its 75 s liveness window.
+pub const VIDEO_RANGE_MAX_BYTES: u64 = 256 * 1024;
 pub const VIDEO_MIME_TYPES: [&str; 3] = ["video/mp4", "video/webm", "video/quicktime"];
 
 /// A video shown in a chat. The message part that carries it is an image (the poster),
