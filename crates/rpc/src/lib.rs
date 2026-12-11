@@ -253,6 +253,11 @@ pub mod methods {
     pub const READ_CHAT_IMAGE_CHUNK: &str = "ReadChatImageChunk";
     pub const PUBLISH_VISUAL: &str = "PublishVisual";
     pub const PUBLISH_IMAGE: &str = "PublishImage";
+    /// Fork (inline video): an agent shows a video file in its chat. Takes a local path,
+    /// so it is only answered for the calling chat's own agent, never forwarded.
+    pub const PUBLISH_VIDEO: &str = "PublishVideo";
+    /// Fork (inline video): one bounded byte range of a video shown in a chat.
+    pub const READ_CHAT_VIDEO_RANGE: &str = "ReadChatVideoRange";
     pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
     pub const UPDATE_STATUS: &str = "UpdateStatus";
     pub const APPLY_UPDATE: &str = "ApplyUpdate";
@@ -468,6 +473,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // Showing the person something in the calling chat.
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
+            | methods::PUBLISH_VIDEO
             | methods::AWAIT_BACKGROUND
             | methods::REGISTER_DELEGATED_TASK
             | methods::UPDATE_DELEGATED_TASK

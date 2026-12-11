@@ -3104,6 +3104,7 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
         path: source.to_string_lossy().into_owned(),
         name: "untrusted".into(),
         mime_type: "untrusted".into(),
+        video: None,
     };
     let script = vec![
         AgentEvent::ToolCall {

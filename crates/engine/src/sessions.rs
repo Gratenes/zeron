@@ -3099,6 +3099,7 @@ impl Inner {
                             path: image.path,
                             name: image.name,
                             mime_type: image.mime_type,
+                            video: None,
                         }]
                     }
                     Err(err) => {
@@ -9292,6 +9293,7 @@ mod tests {
                 path: source.into(),
                 name: "secret".into(),
                 mime_type: "bad".into(),
+                video: None,
             }),
         };
         let events = sessions

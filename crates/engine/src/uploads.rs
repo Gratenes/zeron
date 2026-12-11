@@ -628,7 +628,7 @@ fn next_free_seq(dir: &Path) -> Result<u64, EngineError> {
         .unwrap_or(0))
 }
 
-fn sanitize(file_name: &str) -> String {
+pub(crate) fn sanitize(file_name: &str) -> String {
     let base = Path::new(file_name)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

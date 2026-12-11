@@ -209,6 +209,9 @@ pub enum MessagePart {
         path: String,
         name: String,
         mime_type: String,
+        /// Fork (inline video): this image is the poster of a shown video.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<zeron_proto::VideoInfo>,
     },
     Visual {
         id: String,
@@ -343,7 +346,14 @@ impl MessagePart {
                 path,
                 name,
                 mime_type,
-            } => id.len() + path.len() + name.len() + mime_type.len(),
+                video,
+            } => {
+                id.len()
+                    + path.len()
+                    + name.len()
+                    + mime_type.len()
+                    + video.as_ref().map_or(0, |v| v.path.len() + v.mime_type.len() + 32)
+            }
             MessagePart::Visual { id, path, title } => id.len() + path.len() + title.len(),
             MessagePart::Error { message, .. } => message.len(),
             MessagePart::Fork {
@@ -377,12 +387,14 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             path,
             name,
             mime_type,
+            video,
         } => {
             let image = MessagePart::Image {
                 id: id.clone(),
                 path: path.clone(),
                 name: name.clone(),
                 mime_type: mime_type.clone(),
+                video: video.clone(),
             };
             if let Some(existing) = out.iter_mut().find(|p| p.id() == id) {
                 *existing = image;
@@ -1118,6 +1130,7 @@ mod tests {
             path: "/uploads/i.png".into(),
             name: "generated.png".into(),
             mime_type: "image/png".into(),
+            video: None,
         };
         fold_event_into_parts(&mut parts, &event);
         fold_event_into_parts(&mut parts, &text_delta("after"));

@@ -1214,6 +1214,28 @@ impl DemoHost {
         Ok(path)
     }
 
+    pub(crate) fn read_video_range(
+        &self,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<crate::client::VideoRange> {
+        if path != transcripts::DEMO_VIDEO {
+            return Err(ClientError::NotFound(path.to_owned()));
+        }
+        let bytes = transcripts::DEMO_VIDEO_BYTES;
+        let size = bytes.len() as u64;
+        let start = offset.min(size);
+        let end = start
+            .saturating_add(length.clamp(1, zeron_proto::VIDEO_RANGE_MAX_BYTES))
+            .min(size);
+        Ok(crate::client::VideoRange {
+            data: bytes[start as usize..end as usize].to_vec(),
+            offset: start,
+            size,
+        })
+    }
+
     pub(crate) fn read_attachment(&self, path: &str) -> Result<Arc<Vec<u8>>> {
         if let Some(bytes) = lock(&self.uploads).get(path) {
             return Ok(bytes.clone());

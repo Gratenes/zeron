@@ -1338,7 +1338,7 @@ pub fn is_delegation_tool_name(tool: &str) -> bool {
 }
 
 pub fn is_display_tool_name(tool: &str) -> bool {
-    matches!(tool, "show_visual" | "show_image")
+    matches!(tool, "show_visual" | "show_image" | "show_video")
 }
 
 /// Whether `call` invokes a Zeron delegation tool, either directly (MCP,
