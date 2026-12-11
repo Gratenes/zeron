@@ -471,6 +471,28 @@ impl CoreClient {
         Ok(bytes.as_ref().clone())
     }
 
+    pub async fn read_attachment_capped(
+        &self,
+        device_id: String,
+        path: String,
+        max_network_bytes: Option<u64>,
+    ) -> CoreResult<AttachmentBytes> {
+        let client = self.client.clone();
+        let read = on_runtime(async move {
+            client
+                .read_attachment_capped(&device_id, &path, max_network_bytes)
+                .await
+        })
+        .await?;
+        Ok(match read {
+            zc::AttachmentRead::Bytes(bytes) => AttachmentBytes {
+                data: Some(bytes.as_ref().clone()),
+                size: Some(bytes.len() as u64),
+            },
+            zc::AttachmentRead::OverLimit { size } => AttachmentBytes { data: None, size },
+        })
+    }
+
     pub fn set_network_online(&self, online: bool) {
         self.client.set_network_online(online);
     }

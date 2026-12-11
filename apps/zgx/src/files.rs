@@ -266,49 +266,116 @@ fn image_dir() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| "The image couldn't be kept here.".to_string())
 }
 
-#[derive(Default)]
-struct PictureRead {
-    bytes: Vec<u8>,
-    mime: String,
-    offset: u64,
+const PICTURE_KINDS: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-impl PictureRead {
-    fn take(&mut self, chunk: &Json) -> Result<bool, String> {
-        use base64::Engine as _;
-        let mime = chunk["mimeType"].as_str().unwrap_or("");
-        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif")
-            || (!self.mime.is_empty() && self.mime != mime)
-        {
-            return Err("That isn't a picture this can show.".into());
+fn decode_b64(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
+fn picture_key(method: &str, params: &Map<String, Json>) -> String {
+    let mut keyed = params.clone();
+    keyed.remove("offset");
+    sha256_hex(format!("{method}\0{}", Json::Object(keyed)).as_bytes())[..32].to_owned()
+}
+
+fn cached_picture(dir: &Path, key: &str) -> Option<(String, PathBuf)> {
+    let name = std::fs::read_to_string(dir.join(format!("idx-{key}"))).ok()?;
+    let name = name.trim();
+    let (hash, ext) = name.split_once('.')?;
+    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let file = dir.join(name);
+    file.is_file().then(|| (hash.to_owned(), file))
+}
+
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+fn remember_picture(dir: &Path, key: &str, file: &Path) {
+    if let Some(name) = file.file_name().and_then(|n| n.to_str()) {
+        let _ = std::fs::write(dir.join(format!("idx-{key}")), name);
+    }
+}
+
+async fn fetch_picture<Fut>(
+    dir: &Path,
+    key: &str,
+    mut call: impl FnMut(zeron_proto::AttachmentChunkRequest) -> Fut,
+) -> Result<(PathBuf, u64), String>
+where
+    Fut: std::future::Future<Output = Result<Json, String>>,
+{
+    use zeron_proto::chunked_read::{ChunkedRead, ReadError, ReadOutcome, read_chunked};
+    let cached = cached_picture(dir, key);
+    let options = ChunkedRead {
+        if_none_match: cached.as_ref().map(|(hash, _)| hash.clone()),
+        max_size: None,
+        limit: PICTURE_MAX as u64,
+    };
+    let read = |req| {
+        let reply = call(req);
+        async move {
+            serde_json::from_value::<zeron_proto::AttachmentChunk>(reply.await?)
+                .map_err(|_| "The image came back garbled.".to_string())
         }
-        mime.clone_into(&mut self.mime);
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(chunk["data"].as_str().unwrap_or(""))
-            .map_err(|_| "The image came back garbled.".to_string())?;
-        self.bytes.extend_from_slice(&data);
-        if self.bytes.len() > PICTURE_MAX {
-            return Err("The image is too large to show.".into());
+    };
+    let outcome = read_chunked(options, read, decode_b64, sha256_hex).await.map_err(|e| match e {
+        ReadError::Call(e) => e,
+        ReadError::Garbled => "The image came back garbled.".into(),
+        ReadError::Changed => "The image changed while it was read.".into(),
+        ReadError::TooLarge => "The image is too large to show.".into(),
+    })?;
+    match outcome {
+        ReadOutcome::Unchanged { size, .. } => {
+            let (_, file) = cached.ok_or("The image changed while it was read.")?;
+            touch(&file);
+            touch(&dir.join(format!("idx-{key}")));
+            Ok((file, size))
         }
-        if chunk["done"].as_bool().unwrap_or(false) {
-            return Ok(true);
+        ReadOutcome::Bytes { data, mime_type, hash } => {
+            if !PICTURE_KINDS.contains(&mime_type.as_str()) {
+                return Err("That isn't a picture this can show.".into());
+            }
+            let file = match hash {
+                Some(hash) => {
+                    let file = keep_image_in(dir, &hash, &mime_type, &data)?;
+                    remember_picture(dir, key, &file);
+                    file
+                }
+                None => {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    data.hash(&mut hasher);
+                    let name = format!("r{:016x}{:x}", hasher.finish(), data.len());
+                    keep_image_in(dir, &name, &mime_type, &data)?
+                }
+            };
+            Ok((file, data.len() as u64))
         }
-        let next = chunk["nextOffset"].as_u64().unwrap_or(0);
-        if data.is_empty() || next <= self.offset {
-            return Err("The image changed while it was read.".into());
-        }
-        self.offset = next;
-        Ok(false)
+        ReadOutcome::OverLimit { .. } => Err("The image is too large to show.".into()),
     }
 }
 
 fn keep_image(hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    keep_image_in(&image_dir()?, hash, mime, bytes)
+}
+
+fn keep_image_in(dir: &Path, hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
     thread_local! {
         static PRUNED: Cell<bool> = const { Cell::new(false) };
     }
-    let dir = image_dir()?;
     if !PRUNED.with(|p| p.replace(true))
-        && let Ok(entries) = std::fs::read_dir(&dir)
+        && let Ok(entries) = std::fs::read_dir(dir)
     {
         let day = std::time::Duration::from_secs(24 * 60 * 60);
         for entry in entries.flatten() {
@@ -336,7 +403,7 @@ fn keep_image(hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf
     if std::fs::metadata(&file).is_ok_and(|m| m.len() == bytes.len() as u64) {
         return Ok(file);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("The image couldn't be kept: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("The image couldn't be kept: {e}"))?;
     let part = dir.join(format!("{name}.{}.part", std::process::id()));
     std::fs::write(&part, bytes)
         .and_then(|_| std::fs::rename(&part, &file))
@@ -690,7 +757,6 @@ impl Files {
     }
 
     async fn picture(&self, arg: Value, method: &str) -> Result<Value, String> {
-        use std::hash::{Hash, Hasher};
         let mut params = self.params(arg.field("target")).await?;
         if !params.contains_key("chatId") {
             return Err("no chat".into());
@@ -703,21 +769,16 @@ impl Files {
             return Err("That picture isn't a path on the chat's device.".into());
         }
         params.insert("path".into(), Json::String(path));
-        let mut read = PictureRead::default();
-        loop {
-            params.insert("offset".into(), json!(read.offset));
-            let chunk = self.call(method, params.clone()).await?;
-            if read.take(&chunk)? {
-                break;
-            }
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        read.bytes.hash(&mut hasher);
-        let hash = format!("r{:016x}{:x}", hasher.finish(), read.bytes.len());
-        let file = keep_image(&hash, &read.mime, &read.bytes)?;
+        let dir = image_dir()?;
+        let key = picture_key(method, &params);
+        let call = |req: zeron_proto::AttachmentChunkRequest| {
+            let params = req.to_params(params.clone());
+            async move { engine::get().call(method, params).await.map_err(said) }
+        };
+        let (file, size) = fetch_picture(&dir, &key, call).await?;
         Ok(Value::record([
             ("src", Value::from(file.to_string_lossy().as_ref())),
-            ("size", num(Some(read.bytes.len() as u64))),
+            ("size", num(Some(size))),
         ]))
     }
 
@@ -1121,53 +1182,109 @@ mod tests {
         }
     }
 
-    fn chunk(mime: &str, data: &[u8], next: u64, done: bool) -> serde_json::Value {
-        use base64::Engine as _;
-        serde_json::json!({
-            "mimeType": mime,
-            "data": base64::engine::general_purpose::STANDARD.encode(data),
-            "nextOffset": next,
-            "done": done,
-        })
+    struct FakeHost {
+        file: Vec<u8>,
+        mime: &'static str,
+        modern: bool,
+        reads: std::cell::RefCell<Vec<zeron_proto::AttachmentChunkRequest>>,
     }
 
-    fn read_all(size: usize, step: usize) -> Result<super::PictureRead, String> {
-        let mut read = super::PictureRead::default();
-        let mut at = 0usize;
-        loop {
-            let end = (at + step).min(size);
-            let data = vec![7u8; end - at];
-            if read.take(&chunk("image/png", &data, end as u64, end == size))? {
-                return Ok(read);
+    impl FakeHost {
+        fn reply(&self, req: zeron_proto::AttachmentChunkRequest) -> Result<serde_json::Value, String> {
+            use base64::Engine as _;
+            self.reads.borrow_mut().push(req.clone());
+            let size = self.file.len() as u64;
+            let hash = super::sha256_hex(&self.file);
+            if self.modern && req.if_none_match.as_deref() == Some(hash.as_str()) {
+                return Ok(serde_json::json!({ "mimeType": self.mime, "data": "", "nextOffset": size,
+                    "done": true, "size": size, "hash": hash, "unchanged": true }));
             }
-            assert_eq!(read.offset, end as u64);
-            at = end;
+            let step = if self.modern { req.chunk_len() } else { 45_000 };
+            let start = req.offset.min(size);
+            let end = (start + step).min(size);
+            let mut reply = serde_json::json!({
+                "mimeType": self.mime,
+                "data": base64::engine::general_purpose::STANDARD.encode(&self.file[start as usize..end as usize]),
+                "nextOffset": end,
+                "done": end == size,
+            });
+            if self.modern {
+                reply["size"] = size.into();
+                reply["hash"] = hash.into();
+            }
+            Ok(reply)
         }
     }
 
+    fn fetch(dir: &std::path::Path, host: &FakeHost) -> Result<(std::path::PathBuf, u64), String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(super::fetch_picture(dir, "k1", |req| {
+            let reply = host.reply(req);
+            async move { reply }
+        }))
+    }
+
+    fn host(len: usize, mime: &'static str, modern: bool) -> FakeHost {
+        let file = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+        FakeHost { file, mime, modern, reads: Default::default() }
+    }
+
     #[test]
-    fn a_picture_is_read_whole_in_any_chunks_up_to_the_most() {
-        let read = read_all(1_700_000, 45_000).unwrap();
-        assert_eq!(read.bytes.len(), 1_700_000);
-        assert_eq!(read.mime, "image/png");
-        assert_eq!(read_all(super::PICTURE_MAX, 1 << 20).unwrap().bytes.len(), super::PICTURE_MAX);
+    fn a_picture_seen_before_costs_only_a_hash_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = host(3_000_000, "image/png", true);
+        let (file, size) = fetch(dir.path(), &big).unwrap();
+        assert_eq!((std::fs::read(&file).unwrap(), size), (big.file.clone(), 3_000_000));
+        assert_eq!(big.reads.borrow().len(), 1 + (3_000_000 - 128 * 1024usize).div_ceil(256 * 1024));
+        big.reads.borrow_mut().clear();
+        let (again, _) = fetch(dir.path(), &big).unwrap();
+        assert_eq!(again, file);
+        let reads = big.reads.borrow();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].if_none_match.as_deref(), Some(super::sha256_hex(&big.file).as_str()));
+    }
+
+    #[test]
+    fn a_picture_changed_on_the_host_is_fetched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut img = host(100_000, "image/gif", true);
+        let (first, _) = fetch(dir.path(), &img).unwrap();
+        img.file[5] ^= 0xff;
+        let (second, _) = fetch(dir.path(), &img).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(second).unwrap(), img.file);
+    }
+
+    #[test]
+    fn an_older_host_is_still_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = host(200_000, "image/jpeg", false);
+        let (file, size) = fetch(dir.path(), &old).unwrap();
+        assert_eq!((std::fs::read(file).unwrap(), size), (old.file.clone(), 200_000));
+        assert_eq!(old.reads.borrow().len(), 5);
+    }
+
+    #[test]
+    fn non_pictures_and_oversized_pictures_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(fetch(dir.path(), &host(10, "image/svg+xml", true)).is_err());
         assert_eq!(
-            read_all(super::PICTURE_MAX + 1, 1 << 20).err().as_deref(),
+            fetch(dir.path(), &host(super::PICTURE_MAX + 1, "image/png", true)).err().as_deref(),
             Some("The image is too large to show.")
         );
     }
 
     #[test]
-    fn a_picture_read_that_stalls_or_changes_is_refused() {
-        let mut read = super::PictureRead::default();
-        assert!(read.take(&chunk("image/png", &[], 10, false)).is_err());
-        let mut read = super::PictureRead::default();
-        assert_eq!(read.take(&chunk("image/png", &[1; 10], 10, false)), Ok(false));
-        assert!(read.take(&chunk("image/png", &[1; 10], 10, false)).is_err());
-        let mut read = super::PictureRead::default();
-        assert_eq!(read.take(&chunk("image/png", &[1; 10], 10, false)), Ok(false));
-        assert!(read.take(&chunk("image/jpeg", &[1; 10], 20, true)).is_err());
-        assert!(super::PictureRead::default().take(&chunk("image/svg+xml", b"<svg/>", 6, true)).is_err());
+    fn picture_keys_ignore_the_offset_but_not_the_device_or_path() {
+        let mut params = serde_json::Map::new();
+        params.insert("path".into(), "/a.png".into());
+        params.insert("targetDeviceId".into(), "mac".into());
+        let key = super::picture_key("ReadChatImageChunk", &params);
+        params.insert("offset".into(), 9.into());
+        assert_eq!(super::picture_key("ReadChatImageChunk", &params), key);
+        assert_ne!(super::picture_key("ReadAttachmentChunk", &params), key);
+        params.insert("targetDeviceId".into(), "pc".into());
+        assert_ne!(super::picture_key("ReadChatImageChunk", &params), key);
     }
 
     #[test]
