@@ -603,10 +603,10 @@ rust = [["zeron-engine", "every_account_full_never_falls_back_to_a_dead_live_log
 
 [[feature]]
 id = "inline-video"
-title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤512 KiB ReadChatVideoRange calls; zgx opens it in the system player (Android plays it inline on android-mine)"
+title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤256 KiB ReadChatVideoRange calls, and bulk read replies take a low-priority lane on the host socket; zgx opens it in the system player (Android plays it inline on android-mine)"
 owner = "Inline video (fork-only) (267d08fe)"
 branch = "inline-video-pc"
-commits = ["20e381075", "f3ee238ad"]
+commits = ["37ae23d00", "a0e41cf91", "cf312e914"]
 markers = [
   ["crates/rpc/src/lib.rs", '"ReadChatVideoRange"'],
   ["crates/rpc/src/lib.rs", '"PublishVideo"'],
@@ -616,6 +616,7 @@ markers = [
   ["crates/doc/src/schema.rs", 'video: video\.filter\(valid_video\)'],
   ["apps/zgx/src/files.rs", '"files\.open_video"'],
   ["apps/zgx/ui/ds/transcript.luau", 'ReplyPicture\.VideoLine'],
+  ["crates/rpc/src/device_room.rs", 'merge_lanes\(control_rx, bulk_rx, wire_tx\)'],
 ]
 luau = ["a shown video"]
-rust = [["zeron-engine", "shown_video"], ["zeron-mcp", "show_video_hands_the_engine_an_absolute_path"], ["zeron-zgx", "video_fetch"]]
+rust = [["zeron-engine", "shown_video"], ["zeron-mcp", "show_video_hands_the_engine_an_absolute_path"], ["zeron-zgx", "video_fetch"], ["zeron-rpc", "bulk"]]
