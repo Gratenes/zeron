@@ -454,29 +454,32 @@ async fn read_visual(path: &str, device: Option<String>) -> Result<(String, zv::
 
 async fn read_file(path: &str, device: Option<&str>) -> Result<Vec<u8>, String> {
     use base64::Engine as _;
-    let mut bytes = Vec::new();
-    let mut offset = 0u64;
-    loop {
-        let mut params = json!({ "path": path, "offset": offset });
-        if let Some(device) = device {
-            params["targetDeviceId"] = json!(device);
+    use zeron_proto::chunked_read::{ChunkedRead, ReadError, ReadOutcome, read_chunked};
+    let mut base = serde_json::Map::new();
+    base.insert("path".into(), json!(path));
+    if let Some(device) = device {
+        base.insert("targetDeviceId".into(), json!(device));
+    }
+    let call = |req: zeron_proto::AttachmentChunkRequest| {
+        let params = req.to_params(base.clone());
+        async move {
+            let reply = crate::engine::get().call("ReadAttachmentChunk", params).await?;
+            serde_json::from_value::<zeron_proto::AttachmentChunk>(reply)
+                .map_err(|_| "The visual came back garbled.".to_string())
         }
-        let chunk = crate::engine::get().call("ReadAttachmentChunk", params).await?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(chunk["data"].as_str().unwrap_or(""))
-            .map_err(|_| "The visual came back garbled.".to_string())?;
-        bytes.extend_from_slice(&data);
-        if bytes.len() > MAX_READ {
-            return Err("The visual is too large.".into());
-        }
-        if chunk["done"].as_bool().unwrap_or(false) {
-            return Ok(bytes);
-        }
-        let next = chunk["nextOffset"].as_u64().unwrap_or(0);
-        if next <= offset {
-            return Err("The visual changed while it was read.".into());
-        }
-        offset = next;
+    };
+    let decode = |text: &str| base64::engine::general_purpose::STANDARD.decode(text).ok();
+    let digest = |bytes: &[u8]| {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let options = ChunkedRead { limit: MAX_READ as u64, ..Default::default() };
+    match read_chunked(options, call, decode, digest).await {
+        Ok(ReadOutcome::Bytes { data, .. }) => Ok(data),
+        Ok(_) | Err(ReadError::Changed) => Err("The visual changed while it was read.".into()),
+        Err(ReadError::Call(e)) => Err(e),
+        Err(ReadError::Garbled) => Err("The visual came back garbled.".into()),
+        Err(ReadError::TooLarge) => Err("The visual is too large.".into()),
     }
 }
 

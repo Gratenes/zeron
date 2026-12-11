@@ -527,9 +527,49 @@ struct HostService {
     spaces: Mutex<Vec<String>>,
     /// `forceUsage` of each ListAgentAccounts.
     account_lists: Mutex<Vec<serde_json::Value>>,
+    big_reads: Mutex<Vec<serde_json::Value>>,
+    big_in_flight: std::sync::atomic::AtomicUsize,
+    big_most_in_flight: std::sync::atomic::AtomicUsize,
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
+const BIG_IMAGE: &str = "/Users/dev/.zeron/uploads/big.png";
+
+fn big_image() -> Vec<u8> {
+    (0..3_000_000u32).map(|i| (i * 13 % 247) as u8).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl HostService {
+    async fn read_big(&self, params: serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        use std::sync::atomic::Ordering;
+        let now = self.big_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.big_most_in_flight.fetch_max(now, Ordering::SeqCst);
+        self.big_reads.lock().unwrap().push(params.clone());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        self.big_in_flight.fetch_sub(1, Ordering::SeqCst);
+        let req: zeron_proto::AttachmentChunkRequest = serde_json::from_value(params).unwrap();
+        let bytes = big_image();
+        let (size, hash) = (bytes.len() as u64, sha256_hex(&bytes));
+        if req.if_none_match.as_deref() == Some(hash.as_str()) {
+            return json!({ "name": "big.png", "mimeType": "image/png", "data": "", "nextOffset": size,
+                           "done": true, "size": size, "hash": hash, "unchanged": true });
+        }
+        if req.max_size.is_some_and(|max| size > max) {
+            return json!({ "name": "big.png", "mimeType": "image/png", "data": "", "nextOffset": 0,
+                           "done": false, "size": size, "hash": hash, "overLimit": true });
+        }
+        let start = req.offset.min(size) as usize;
+        let end = (start + req.chunk_len() as usize).min(bytes.len());
+        json!({ "name": "big.png", "mimeType": "image/png", "data": b64(&bytes[start..end]),
+                "nextOffset": end, "done": end == bytes.len(), "size": size, "hash": hash })
+    }
+}
 
 fn host_image() -> Vec<u8> {
     (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect()
@@ -586,6 +626,7 @@ impl zeron_rpc::RpcService for HostService {
                     .push((id.clone(), name.clone(), unb64(&data)));
                 json!({ "path": format!("/Users/dev/.zeron/uploads/{}-{name}", &id[..8]) })
             }
+            m::READ_ATTACHMENT_CHUNK if params["path"] == BIG_IMAGE => self.read_big(params).await,
             m::READ_ATTACHMENT_CHUNK => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
                 let bytes = host_image();
@@ -1227,4 +1268,187 @@ async fn stalled_wakes_yield_delivery_capacity_to_later_chats() {
         "yielding must preserve the stalled obligation"
     );
     client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn big_host_images_come_in_big_overlapping_chunks_and_stay_on_disk() {
+    use std::sync::atomic::Ordering;
+    use zeron_client::AttachmentRead;
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let service = Arc::new(HostService::default());
+    let _relay = zeron_rpc::HostRelay::spawn(
+        zeron_rpc::HostRelayConfig::new(
+            edge.edge_url(),
+            HOST,
+            Arc::new(zeron_rpc::StaticToken("t".into())),
+        ),
+        service.clone(),
+        Arc::new(|_| true),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    let start = Instant::now();
+    while !(edge.relay_host_connected(HOST)
+        && client.workspace().device(HOST).is_some_and(|d| d.online))
+    {
+        assert!(start.elapsed() < Duration::from_secs(10), "host never reachable");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let c = client.clone();
+    let capped = zeron_client::runtime::run(async move {
+        c.read_attachment_capped(HOST, BIG_IMAGE, Some(2 << 20)).await
+    })
+    .await
+    .unwrap();
+    assert!(matches!(capped, AttachmentRead::OverLimit { size: Some(3_000_000) }), "{capped:?}");
+    assert_eq!(service.big_reads.lock().unwrap().len(), 1);
+
+    let c = client.clone();
+    let image = zeron_client::runtime::run(async move { c.read_attachment(HOST, BIG_IMAGE).await })
+        .await
+        .unwrap();
+    assert!(*image == big_image());
+    let reads = service.big_reads.lock().unwrap().clone();
+    assert_eq!(reads.len(), 1 + 1 + (3_000_000 - 128 * 1024usize).div_ceil(256 * 1024));
+    assert!(reads[2..].iter().all(|r| r["chunkBytes"] == 256 * 1024), "{:?}", reads[2]);
+    assert_eq!(service.big_most_in_flight.load(Ordering::SeqCst), 3);
+
+    let again = tempfile::tempdir().unwrap();
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    };
+    copy(&dir.path().join("attachment-cache"), &again.path().join("attachment-cache"));
+    let restarted = phone(&edge, again.path());
+    let start = Instant::now();
+    while !restarted.workspace().device(HOST).is_some_and(|d| d.online) {
+        assert!(start.elapsed() < Duration::from_secs(10), "host never reachable");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = service.big_reads.lock().unwrap().len();
+    let c = restarted.clone();
+    let cached = zeron_client::runtime::run(async move {
+        c.read_attachment_capped(HOST, BIG_IMAGE, Some(2 << 20)).await
+    })
+    .await
+    .unwrap();
+    let AttachmentRead::Bytes(cached) = cached else { panic!("{cached:?}") };
+    assert!(*cached == big_image());
+    let reads = service.big_reads.lock().unwrap().clone();
+    assert_eq!(reads.len(), before + 1, "only a hash check");
+    assert_eq!(reads[before]["ifNoneMatch"], sha256_hex(&big_image()));
+}
+
+struct LinkHost {
+    image: Vec<u8>,
+    hash: String,
+    legacy: bool,
+    rtt: Duration,
+    bytes_per_sec: f64,
+    link_free: tokio::sync::Mutex<tokio::time::Instant>,
+}
+
+#[async_trait::async_trait]
+impl zeron_rpc::RpcService for LinkHost {
+    async fn handle(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
+        use serde_json::json;
+        if method != zeron_rpc::methods::READ_ATTACHMENT_CHUNK {
+            return Ok(zeron_rpc::RpcReply::Value(json!({})));
+        }
+        let req: zeron_proto::AttachmentChunkRequest = serde_json::from_value(params).unwrap();
+        let size = self.image.len() as u64;
+        let step = if self.legacy { 45_000 } else { req.chunk_len() };
+        let start = req.offset.min(size) as usize;
+        let end = (start as u64 + step).min(size) as usize;
+        let unchanged = !self.legacy && req.if_none_match.as_deref() == Some(self.hash.as_str());
+        let data = if unchanged { String::new() } else { b64(&self.image[start..end]) };
+        let mut reply = json!({ "name": "big.png", "mimeType": "image/png", "data": data,
+                                "nextOffset": end, "done": end as u64 == size });
+        if unchanged {
+            reply["unchanged"] = true.into();
+            reply["done"] = true.into();
+        }
+        if !self.legacy {
+            reply["size"] = size.into();
+            reply["hash"] = self.hash.clone().into();
+        }
+        let wire = reply.to_string().len() as f64;
+        let done_sending = {
+            let mut free = self.link_free.lock().await;
+            let begin = (*free).max(tokio::time::Instant::now());
+            *free = begin + Duration::from_secs_f64(wire / self.bytes_per_sec);
+            *free
+        };
+        tokio::time::sleep_until(done_sending + self.rtt).await;
+        Ok(zeron_rpc::RpcReply::Value(reply))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "timing bench: cargo test -p zeron-client --test live relay_image_timing -- --ignored --nocapture"]
+async fn relay_image_timing() {
+    let image: Vec<u8> = (0..10 * 1024 * 1024u32).map(|i| (i * 13 % 247) as u8).collect();
+    let hash = sha256_hex(&image);
+    for (label, rtt_ms, mbps) in [("good link", 80, 20.0), ("phone uplink", 150, 4.0)] {
+        for legacy in [true, false] {
+            let edge = MockEdge::start().await;
+            let _host = HostRegistry::start(&edge).await;
+            let service = Arc::new(LinkHost {
+                image: image.clone(),
+                hash: hash.clone(),
+                legacy,
+                rtt: Duration::from_millis(rtt_ms),
+                bytes_per_sec: mbps * 1_000_000.0 / 8.0,
+                link_free: tokio::sync::Mutex::new(tokio::time::Instant::now()),
+            });
+            let _relay = zeron_rpc::HostRelay::spawn(
+                zeron_rpc::HostRelayConfig::new(edge.edge_url(), HOST, Arc::new(zeron_rpc::StaticToken("t".into()))),
+                service.clone(),
+                Arc::new(|_| true),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let client = phone(&edge, dir.path());
+            let start = Instant::now();
+            while !(edge.relay_host_connected(HOST) && client.workspace().device(HOST).is_some_and(|d| d.online)) {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let c = client.clone();
+            let began = Instant::now();
+            let got = zeron_client::runtime::run(async move { c.read_attachment(HOST, BIG_IMAGE).await }).await.unwrap();
+            let first = began.elapsed();
+            assert!(*got == image);
+            let again = tempfile::tempdir().unwrap();
+            let src = dir.path().join("attachment-cache");
+            let repeat = if src.exists() {
+                std::fs::create_dir_all(again.path().join("attachment-cache")).unwrap();
+                for e in std::fs::read_dir(&src).unwrap().flatten() {
+                    std::fs::copy(e.path(), again.path().join("attachment-cache").join(e.file_name())).unwrap();
+                }
+                let warm = phone(&edge, again.path());
+                while !warm.workspace().device(HOST).is_some_and(|d| d.online) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let began = Instant::now();
+                let c = warm.clone();
+                zeron_client::runtime::run(async move { c.read_attachment(HOST, BIG_IMAGE).await }).await.unwrap();
+                format!("{:.2}s", began.elapsed().as_secs_f64())
+            } else {
+                "n/a".into()
+            };
+            println!(
+                "BENCH {label} ({rtt_ms} ms RTT, {mbps} Mbps host upload) {}: first view {:.2}s, after restart {repeat}",
+                if legacy { "old 45 KB host" } else { "new protocol" },
+                first.as_secs_f64()
+            );
+        }
+    }
 }

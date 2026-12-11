@@ -25,6 +25,8 @@ use crate::workspace::{SearchHit, WorkspaceSnapshot, WorkspaceStore};
 use crate::{lock, now_ms, read, write};
 
 const ATTACHMENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
+const ATTACHMENT_DISK_BYTES: u64 = 256 * 1024 * 1024;
+const ATTACHMENT_READ_LIMIT: u64 = 48 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(1);
 pub const WARM_SESSION_CAP: usize = 6;
 const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
@@ -34,6 +36,12 @@ pub const PRELOAD_CAP: usize = 4;
 pub enum SessionTarget {
     Project { space_id: String },
     Projectless { device_id: String },
+}
+
+#[derive(Debug, Clone)]
+pub enum AttachmentRead {
+    Bytes(Arc<Vec<u8>>),
+    OverLimit { size: Option<u64> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +65,7 @@ pub(crate) struct ClientInner {
     pub(crate) workspace: WorkspaceStore,
     pub(crate) tokens: TokenProvider,
     pub(crate) attachment_cache: AttachmentCache,
+    pub(crate) attachment_disk: attachments::DiskAttachments,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
     pub(crate) cancel: CancellationToken,
@@ -690,6 +699,10 @@ impl Client {
             events: events.clone(),
             tokens,
             attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
+            attachment_disk: attachments::DiskAttachments::new(
+                config.data_dir.join("attachment-cache"),
+                ATTACHMENT_DISK_BYTES,
+            ),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
             cancel: CancellationToken::new(),
@@ -1684,6 +1697,12 @@ impl Client {
                     .relay
                     .upload(device_id, &upload_id, &file_name, &data, progress)
                     .await?;
+                self.inner.attachment_disk.put(
+                    device_id,
+                    &path,
+                    &attachments::sha256_hex(&data),
+                    &data,
+                );
                 self.inner
                     .attachment_cache
                     .put(device_id, &path, Arc::new(data));
@@ -1693,17 +1712,69 @@ impl Client {
     }
 
     pub async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Arc<Vec<u8>>> {
-        if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
-            return Ok(hit);
+        match self.read_attachment_capped(device_id, path, None).await? {
+            AttachmentRead::Bytes(bytes) => Ok(bytes),
+            AttachmentRead::OverLimit { .. } => {
+                Err(ClientError::Internal("an uncapped read came back capped".into()))
+            }
         }
-        let bytes = match self.inner.backend() {
-            Backend::Demo(demo) => demo.read_attachment(path)?,
-            Backend::Live(live) => Arc::new(live.relay.read_attachment(device_id, path).await?),
+    }
+
+    pub async fn read_attachment_capped(
+        &self,
+        device_id: &str,
+        path: &str,
+        max_network_bytes: Option<u64>,
+    ) -> Result<AttachmentRead> {
+        use zeron_proto::chunked_read::{ChunkedRead, ReadOutcome};
+        if let Some(hit) = self.inner.attachment_cache.get(device_id, path) {
+            return Ok(AttachmentRead::Bytes(hit));
+        }
+        let live = match self.inner.backend() {
+            Backend::Demo(demo) => {
+                let bytes = demo.read_attachment(path)?;
+                self.inner
+                    .attachment_cache
+                    .put(device_id, path, bytes.clone());
+                return Ok(AttachmentRead::Bytes(bytes));
+            }
+            Backend::Live(live) => live,
+        };
+        let disk = self.inner.attachment_disk.get(device_id, path);
+        let options = ChunkedRead {
+            if_none_match: disk.as_ref().map(|(hash, _)| hash.clone()),
+            max_size: max_network_bytes,
+            limit: ATTACHMENT_READ_LIMIT,
+        };
+        let outcome = match live.relay.read_attachment(device_id, path, options).await {
+            Ok(outcome) => outcome,
+            Err(ClientError::HostUnavailable(_) | ClientError::Network(_)) if disk.is_some() => {
+                let (_, bytes) = disk.expect("checked above");
+                return Ok(AttachmentRead::Bytes(bytes));
+            }
+            Err(err) => return Err(err),
+        };
+        let bytes = match (outcome, disk) {
+            (ReadOutcome::Unchanged { .. }, Some((_, bytes))) => bytes,
+            (ReadOutcome::Unchanged { .. }, None) => {
+                return Err(ClientError::HostError(
+                    "the host said unchanged without a cached copy".into(),
+                ));
+            }
+            (ReadOutcome::OverLimit { size }, _) => return Ok(AttachmentRead::OverLimit { size }),
+            (ReadOutcome::Bytes { data, hash, .. }, _) => {
+                if let Some(hash) = hash {
+                    self.inner
+                        .attachment_disk
+                        .put(device_id, path, &hash, &data);
+                }
+                Arc::new(data)
+            }
         };
         self.inner
             .attachment_cache
             .put(device_id, path, bytes.clone());
-        Ok(bytes)
+        Ok(AttachmentRead::Bytes(bytes))
     }
 
     pub fn set_network_online(&self, online: bool) {

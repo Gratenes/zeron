@@ -77,6 +77,12 @@ impl From<CoreConfig> for zc::ClientConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AttachmentBytes {
+    pub data: Option<Vec<u8>>,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AuthTokens {
     pub access_token: String,
     pub refresh_token: String,

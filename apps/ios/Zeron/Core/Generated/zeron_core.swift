@@ -1096,6 +1096,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func readAttachment(deviceId: String, path: String) async throws  -> Data
     
+    func readAttachmentCapped(deviceId: String, path: String, maxNetworkBytes: UInt64?) async throws  -> AttachmentBytes
+    
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
     func renameProject(spaceId: String, name: String?) throws 
@@ -1728,6 +1730,22 @@ open func readAttachment(deviceId: String, path: String)async throws  -> Data  {
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func readAttachmentCapped(deviceId: String, path: String, maxNetworkBytes: UInt64?)async throws  -> AttachmentBytes  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_attachment_capped(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(path),FfiConverterOptionUInt64.lower(maxNetworkBytes)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeAttachmentBytes_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -6481,6 +6499,60 @@ public func FfiConverterTypeAppshotLabel_lift(_ buf: RustBuffer) throws -> Appsh
 #endif
 public func FfiConverterTypeAppshotLabel_lower(_ value: AppshotLabel) -> RustBuffer {
     return FfiConverterTypeAppshotLabel.lower(value)
+}
+
+
+public struct AttachmentBytes: Equatable, Hashable {
+    public var data: Data?
+    public var size: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(data: Data?, size: UInt64?) {
+        self.data = data
+        self.size = size
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AttachmentBytes: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAttachmentBytes: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AttachmentBytes {
+        return
+            try AttachmentBytes(
+                data: FfiConverterOptionData.read(from: &buf), 
+                size: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AttachmentBytes, into buf: inout [UInt8]) {
+        FfiConverterOptionData.write(value.data, into: &buf)
+        FfiConverterOptionUInt64.write(value.size, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAttachmentBytes_lift(_ buf: RustBuffer) throws -> AttachmentBytes {
+    return try FfiConverterTypeAttachmentBytes.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAttachmentBytes_lower(_ value: AttachmentBytes) -> RustBuffer {
+    return FfiConverterTypeAttachmentBytes.lower(value)
 }
 
 
@@ -17954,6 +18026,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePlatformMeasurer: FfiConverterRustBuffer {
     typealias SwiftType = PlatformMeasurer?
 
@@ -20372,6 +20468,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment() != 26476) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment_capped() != 707) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {
