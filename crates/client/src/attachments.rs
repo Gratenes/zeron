@@ -252,6 +252,95 @@ impl AttachmentCache {
     }
 }
 
+pub(crate) struct DiskAttachments {
+    dir: std::path::PathBuf,
+    budget: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DiskEntry {
+    hash: String,
+    size: u64,
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl DiskAttachments {
+    pub(crate) fn new(dir: std::path::PathBuf, budget: u64) -> Self {
+        Self { dir, budget }
+    }
+
+    fn key(device_id: &str, path: &str) -> String {
+        sha256_hex(format!("{device_id}\0{path}").as_bytes())[..40].to_owned()
+    }
+
+    pub(crate) fn get(&self, device_id: &str, path: &str) -> Option<(String, Arc<Vec<u8>>)> {
+        let key = Self::key(device_id, path);
+        let entry: DiskEntry =
+            serde_json::from_slice(&std::fs::read(self.dir.join(format!("{key}.json"))).ok()?)
+                .ok()?;
+        let file = self.dir.join(format!("{key}.bin"));
+        let bytes = std::fs::read(&file).ok()?;
+        if bytes.len() as u64 != entry.size {
+            return None;
+        }
+        if let Ok(handle) = std::fs::File::options().write(true).open(&file) {
+            let _ = handle.set_modified(std::time::SystemTime::now());
+        }
+        Some((entry.hash, Arc::new(bytes)))
+    }
+
+    pub(crate) fn put(&self, device_id: &str, path: &str, hash: &str, bytes: &[u8]) {
+        if bytes.len() as u64 > self.budget / 4 {
+            return;
+        }
+        let key = Self::key(device_id, path);
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.dir)?;
+            let part = self.dir.join(format!("{key}.part"));
+            std::fs::write(&part, bytes)?;
+            std::fs::rename(&part, self.dir.join(format!("{key}.bin")))?;
+            let entry = DiskEntry { hash: hash.to_owned(), size: bytes.len() as u64 };
+            std::fs::write(self.dir.join(format!("{key}.json")), serde_json::to_vec(&entry)?)
+        };
+        if let Err(error) = write() {
+            tracing::debug!(%error, "attachment disk cache: write failed");
+            return;
+        }
+        self.prune();
+    }
+
+    fn prune(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let mut blobs: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                Some((meta.modified().ok()?, meta.len(), e.path()))
+            })
+            .collect();
+        let mut total: u64 = blobs.iter().map(|(_, len, _)| len).sum();
+        blobs.sort_by_key(|(at, _, _)| *at);
+        for (_, len, path) in blobs {
+            if total <= self.budget {
+                break;
+            }
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("json"));
+            total -= len;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +382,33 @@ mod tests {
         cache.put("d", "b", Arc::new(vec![0; 6]));
         assert!(cache.get("d", "a").is_none());
         assert!(cache.get("d", "b").is_some());
+    }
+
+    #[test]
+    fn the_disk_cache_keeps_bytes_by_device_and_path_and_evicts_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = DiskAttachments::new(dir.path().join("cache"), 1000);
+        assert!(disk.get("mac", "/a.png").is_none());
+        disk.put("mac", "/a.png", "h1", &[1; 200]);
+        let (hash, bytes) = disk.get("mac", "/a.png").unwrap();
+        assert_eq!((hash.as_str(), bytes.len()), ("h1", 200));
+        assert!(disk.get("pc", "/a.png").is_none());
+        disk.put("mac", "/a.png", "h2", &[2; 100]);
+        assert_eq!(disk.get("mac", "/a.png").unwrap().0, "h2");
+        disk.put("mac", "/big.png", "h3", &[3; 251]);
+        assert!(disk.get("mac", "/big.png").is_none());
+        let first = dir.path().join("cache").join(format!("{}.bin", DiskAttachments::key("mac", "/a.png")));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&first).unwrap().set_modified(old).unwrap();
+        for name in ["/b.png", "/c.png", "/d.png"] {
+            disk.put("mac", name, "h", &[4; 250]);
+        }
+        assert!(disk.get("mac", "/b.png").is_some());
+        let first_again = std::fs::File::options().write(true).open(&first).unwrap();
+        first_again.set_modified(old).unwrap();
+        disk.put("mac", "/f.png", "h", &[5; 250]);
+        assert!(disk.get("mac", "/a.png").is_none());
+        assert!(disk.get("mac", "/b.png").is_some());
+        assert!(disk.get("mac", "/f.png").is_some());
     }
 }

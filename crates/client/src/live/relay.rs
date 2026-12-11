@@ -25,6 +25,9 @@ pub(crate) fn deadline(method: &str) -> Duration {
         methods::CREATE_WORKTREE => Duration::from_secs(120),
         methods::LIST_MODELS => Duration::from_secs(100),
         methods::UPLOAD_COMMIT => Duration::from_secs(150),
+        methods::READ_ATTACHMENT_CHUNK | methods::READ_CHAT_IMAGE_CHUNK => {
+            Duration::from_secs(60)
+        }
         _ => CALL_TIMEOUT,
     }
 }
@@ -265,40 +268,35 @@ impl Relay {
             .ok_or_else(|| ClientError::HostError("UploadCommit returned no path".into()))
     }
 
-    pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut offset: u64 = 0;
-        for _ in 0..1000 {
-            let reply = self
-                .call(
-                    device_id,
-                    methods::READ_ATTACHMENT_CHUNK,
-                    json!({ "path": path, "offset": offset }),
-                )
-                .await?;
-            let data = reply
-                .get("data")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            out.extend(
-                b64::decode(data)
-                    .ok_or_else(|| ClientError::HostError("bad attachment chunk".into()))?,
-            );
-            if reply.get("done").and_then(Value::as_bool).unwrap_or(true) {
-                return Ok(out);
+    pub(crate) async fn read_attachment(
+        &self,
+        device_id: &str,
+        path: &str,
+        options: zeron_proto::chunked_read::ChunkedRead,
+    ) -> Result<zeron_proto::chunked_read::ReadOutcome> {
+        use zeron_proto::chunked_read::{ReadError, read_chunked};
+        let call = |req: zeron_proto::AttachmentChunkRequest| {
+            let mut params = serde_json::Map::new();
+            params.insert("path".into(), json!(path));
+            let params = req.to_params(params);
+            async move {
+                let reply = self
+                    .call(device_id, methods::READ_ATTACHMENT_CHUNK, params)
+                    .await?;
+                serde_json::from_value::<zeron_proto::AttachmentChunk>(reply)
+                    .map_err(|e| ClientError::HostError(format!("bad attachment chunk: {e}")))
             }
-            let next = reply
-                .get("nextOffset")
-                .and_then(Value::as_u64)
-                .unwrap_or(offset);
-            if next <= offset {
-                return Err(ClientError::HostError(
-                    "attachment read made no progress".into(),
-                ));
-            }
-            offset = next;
-        }
-        Err(ClientError::HostError("attachment too large".into()))
+        };
+        read_chunked(options, call, b64::decode, crate::attachments::sha256_hex)
+            .await
+            .map_err(|err| match err {
+                ReadError::Call(err) => err,
+                ReadError::Garbled => ClientError::HostError("bad attachment chunk".into()),
+                ReadError::Changed => {
+                    ClientError::HostError("attachment changed while it was read".into())
+                }
+                ReadError::TooLarge => ClientError::HostError("attachment too large".into()),
+            })
     }
 
     pub(crate) fn clear_unsupported(&self) {
