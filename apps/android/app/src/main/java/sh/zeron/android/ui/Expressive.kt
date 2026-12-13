@@ -5,6 +5,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsTopHeight
@@ -109,7 +111,7 @@ fun Pill(label: String, selected: Boolean, onClick: () -> Unit, count: Int? = nu
     }
 }
 
-class NavItem(val label: String, @DrawableRes val icon: Int, val selected: Boolean, val onClick: () -> Unit)
+class NavItem(val label: String, @DrawableRes val icon: Int, val selected: Boolean, val badge: Int = 0, val onClick: () -> Unit)
 
 @Composable
 fun FloatingNavBar(items: List<NavItem>, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
@@ -136,7 +138,22 @@ fun FloatingNavBar(items: List<NavItem>, modifier: Modifier = Modifier, trailing
                         modifier = Modifier.weight(1f),
                     ) {
                         Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            ZIcon(item.icon, null, Modifier.size(24.dp))
+                            Box {
+                                ZIcon(item.icon, null, Modifier.size(24.dp))
+                                if (item.badge > 0) {
+                                    Box(
+                                        Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-6).dp).defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                            .clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            if (item.badge > 99) "99+" else item.badge.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(2.dp))
                             Text(item.label, style = if (item.selected) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium)
                         }

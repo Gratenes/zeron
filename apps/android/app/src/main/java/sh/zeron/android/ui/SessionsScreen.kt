@@ -106,9 +106,8 @@ private fun SessionsSearchBar(
             .semantics { contentDescription = "Search sessions" },
     ) {
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                IconButton(onClick = { open = true }) { ZIcon(ZIcons.Menu, "Session options", Modifier.size(24.dp)) }
-                menu(open) { open = false }
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                ZIcon(ZIcons.Search, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
                 "Search sessions",
@@ -118,6 +117,10 @@ private fun SessionsSearchBar(
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
             )
             actions()
+            Box {
+                IconButton(onClick = { open = true }) { ZIcon(ZIcons.Tune, "List options", Modifier.size(22.dp)) }
+                menu(open) { open = false }
+            }
             Box(
                 Modifier
                     .padding(start = 4.dp, end = 8.dp)
@@ -169,6 +172,11 @@ fun SessionsScreen(
     onSearch: () -> Unit = {},
     onSettings: () -> Unit = {},
     searchActions: @Composable RowScope.() -> Unit = {},
+    /** Phones: Home sits over the bottom bar; the Inbox it links to from the approval card. */
+    onOpenInbox: (() -> Unit)? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 112.dp,
+    /** Hoisted so Home can hide its bottom bar while rows are selected. */
+    selection: SelectionState = rememberSelection(),
 ) {
     val workspace by model.workspace.collectAsState()
     val connectivity by model.connectivity.collectAsState()
@@ -197,7 +205,11 @@ fun SessionsScreen(
     // Keyed on (id, name) only: the sections carry their rows, which change with every snapshot.
     val userSections = ws?.front?.sections.orEmpty().map { it.id to it.name }
     val delete = rememberSessionDelete(model)
-    val actions = remember(model, onOpen, selected, userSections, delete) {
+    val client by model.client.collectAsState()
+    val manyDevices = remember(ws) { (ws?.devices?.count { it.isExecutionHost } ?: 0) > 1 }
+    val listed = remember(ws) { ws?.let { frontRows(it).map { r -> r.id }.toSet() }.orEmpty() }
+    LaunchedEffect(listed) { selection.retain(listed) }
+    val actions = remember(model, onOpen, selected, userSections, delete, client, manyDevices) {
         RowActions(
             model = model,
             onOpen = onOpen,
@@ -206,8 +218,14 @@ fun SessionsScreen(
             newSection = { chatId -> newSection = chatId ?: "" },
             selected = selected,
             delete = { row -> delete(listOf(row)) },
+            selection = selection,
+            children = { id -> client?.let { c -> runCatching { c.childSessions(id) }.getOrNull() }.orEmpty() },
+            showDevice = manyDevices,
         )
     }
+    var moving by remember { mutableStateOf(false) }
+    var snoozing by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<SessionRow?>(null) }
 
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -252,7 +270,7 @@ fun SessionsScreen(
         ) {
             LazyColumn(
                 state = list,
-                contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + SEARCH_BAR_HEIGHT + 16.dp, bottom = 112.dp),
+                contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + SEARCH_BAR_HEIGHT + 16.dp, bottom = bottomPadding),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (subtitle != null) {
@@ -297,6 +315,22 @@ fun SessionsScreen(
                 }
                 if (ws == null) return@LazyColumn
                 val front = ws.front
+                // The first chat waiting on you, answered here (the rest are in the Inbox).
+                val waiting = if (filter == Filter.All && !selection.active) frontRows(ws).filter { it.indicator == ChatIndicator.AWAITING_INPUT && it.sleepUntilMs == null } else emptyList()
+                waiting.firstOrNull()?.let { first ->
+                    item("ask/${first.id}") {
+                        Box(Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            NeedsYouCard(model, first, 0, 1, onOpen, label = {
+                                Text(
+                                    if (waiting.size > 1) "1 of ${waiting.size} · Inbox" else "Inbox",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clip(CircleShape).clickable(enabled = onOpenInbox != null) { onOpenInbox?.invoke() }.padding(6.dp),
+                                )
+                            })
+                        }
+                    }
+                }
                 when (filter) {
                     Filter.All -> {
                         if (front.pinned.isNotEmpty()) {
@@ -356,7 +390,42 @@ fun SessionsScreen(
             }
         }
         StatusBarScrim(list)
-        SessionsSearchBar(
+        if (selection.active) {
+            val picked = selection.ids.toList()
+            SelectionBar(
+                selection,
+                actions = listOf(
+                    BarAction("Pin", ZIcons.Pin) { model.togglePins(picked); selection.clear() },
+                    BarAction("Move to section", ZIcons.Folder) { moving = true },
+                    BarAction("Archive", ZIcons.Archive) { model.archive(picked); selection.clear() },
+                ),
+                menu = listOfNotNull(
+                    picked.singleOrNull()?.let { id -> MenuAction("Rename…", ZIcons.Rename) { renaming = model.row(id) } },
+                    MenuAction("Snooze…", ZIcons.Snooze) { snoozing = true },
+                    MenuAction("Mark read", ZIcons.Check) { model.markSeenWithUndo(picked); selection.clear() },
+                    MenuAction("Delete", ZIcons.Delete, destructive = true) {
+                        delete(picked.mapNotNull(model::row))
+                        selection.clear()
+                    },
+                ),
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 64.dp)) {
+                ChoiceMenu(
+                    moving,
+                    { moving = false },
+                    listOf(
+                        MenuSection("Move to section", userSections.map { (id, name) ->
+                            MenuChoice(name, false, leading = { ZIcon(ZIcons.Folder, null, Modifier.size(20.dp)) }) { model.move(picked, id); selection.clear() }
+                        } + listOf(
+                            MenuChoice("No section", false, leading = { ZIcon(ZIcons.Home, null, Modifier.size(20.dp)) }, fixed = true) { model.move(picked, null); selection.clear() },
+                            MenuChoice("New section…", false, leading = { ZIcon(ZIcons.Plus, null, Modifier.size(20.dp)) }, fixed = true) { newSection = picked.joinToString(SECTION_IDS) },
+                        )),
+                    ),
+                )
+                SnoozeMenu(snoozing, { snoozing = false }) { p -> model.sleep(picked, p.untilMs, p.detail); selection.clear() }
+            }
+        } else SessionsSearchBar(
             onSearch = onSearch,
             onSettings = onSettings,
             account = model.accountName,
@@ -366,6 +435,7 @@ fun SessionsScreen(
                     open,
                     dismiss,
                     listOf(
+                        MenuAction("Select", ZIcons.Select) { selection.start() },
                         MenuAction("New section…", ZIcons.Folder) { newSection = "" },
                         MenuAction("Collapse all", ZIcons.Collapse) {
                             val front = ws?.front ?: return@MenuAction
@@ -388,7 +458,15 @@ fun SessionsScreen(
     newSection?.let { chatId ->
         TextPromptDialog("New section", "", "Create", ZIcons.Folder, onDismiss = { newSection = null }) { name ->
             val id = model.createSection(name)
-            if (id != null && chatId.isNotEmpty()) model.move(chatId, id)
+            val ids = chatId.split(SECTION_IDS).filter { it.isNotEmpty() }
+            if (id != null && ids.isNotEmpty()) model.move(ids, id)
+            selection.clear()
+        }
+    }
+    renaming?.let { row ->
+        RenameDialog(row.title, onDismiss = { renaming = null }) {
+            model.rename(row.id, it)
+            selection.clear()
         }
     }
     renameSection?.let { section ->
@@ -407,7 +485,16 @@ class RowActions(
     val newSection: (String?) -> Unit,
     val selected: String? = null,
     val delete: (SessionRow) -> Unit = { model.deleteWithUndo(listOf(it.id)) },
+    /** Home's select mode; null where rows keep their long-press menu (search). */
+    val selection: SelectionState? = null,
+    /** A row's side chats and delegated agents, for its chips. */
+    val children: (String) -> List<SessionRow> = { emptyList() },
+    /** More than one computer runs sessions: rows say which one. */
+    val showDevice: Boolean = false,
 )
+
+/** Joins chat ids waiting for a section that is being created. */
+private const val SECTION_IDS = "\n"
 
 /**
  * Deletes sessions with Undo ([AppModel.deleteWithUndo]). A Cloud session asks first instead,
@@ -481,9 +568,25 @@ private fun LazyListScope.group(
     expanded: Boolean = false,
     onExpand: ((Boolean) -> Unit)? = null,
 ) {
+    val selecting = actions.selection?.active == true
     if (title != null) {
         item("h-$id") {
             var open by remember { mutableStateOf(false) }
+            if (selecting) {
+                Row(
+                    Modifier.animateItem().fillMaxWidth().padding(start = 28.dp, end = 12.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, style = MaterialTheme.typography.titleSmallEmphasized, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(8.dp))
+                        Text("${rows.size}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val all = actions.selection?.ids?.containsAll(rows.map { it.id }) == true
+                    TextButton(onClick = { actions.selection?.toggleAll(rows.map { it.id }) }) { Text(if (all) "Deselect all" else "Select all") }
+                }
+                return@item
+            }
             Box(Modifier.animateItem()) {
                 Row(
                     Modifier
@@ -543,19 +646,33 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
     var renaming by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val model = actions.model
+    val selection = actions.selection
+    val selecting = selection?.active == true
+    val picked = selection != null && row.id in selection
+    val children = remember(row, actions.children) { actions.children(row.id) }
     Box {
         SegmentedListItem(
-            onClick = { actions.onOpen(row.id) },
+            onClick = { if (selecting) selection?.toggle(row.id) else actions.onOpen(row.id) },
             onLongClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                menu = true
+                // Home: a long press selects (the selection bar holds the actions). Search keeps the menu.
+                when {
+                    selection == null -> menu = true
+                    selecting -> selection.toggle(row.id)
+                    else -> selection.begin(row.id)
+                }
             },
             shapes = segmentedShapes(index, count),
             colors = ListItemDefaults.segmentedColors(
-                containerColor = if (row.id == actions.selected) MaterialTheme.colorScheme.secondaryContainer else cardColor(),
+                containerColor = if (picked || row.id == actions.selected) MaterialTheme.colorScheme.secondaryContainer else cardColor(),
             ),
-            leadingContent = { HarnessTile(row) },
-            supportingContent = { Subline(row) },
+            leadingContent = { if (picked) SelectTile(true) else HarnessTile(row) },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Subline(row)
+                    RowChips(row, children, actions.showDevice)
+                }
+            },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Search lists archived sessions too: say so.
@@ -644,6 +761,42 @@ private fun Subline(row: SessionRow) {
             ZIcon(ZIcons.Branch, null, Modifier.size(14.dp), tint = muted.copy(alpha = 0.7f))
             Spacer(Modifier.width(3.dp))
             Text(branch, style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** "2 agents", "1 side chat" and, with several computers, which one it runs on. */
+@Composable
+private fun RowChips(row: SessionRow, children: List<SessionRow>, showDevice: Boolean) {
+    val live = children.filter { !it.archived }
+    val agents = live.filter { it.delegated }
+    val sides = live.filter { !it.delegated }
+    val device = row.deviceName?.takeIf { showDevice && row.project != null && !row.isCloud }
+    if (agents.isEmpty() && sides.isEmpty() && device == null) return
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (agents.isNotEmpty()) {
+            val asking = agents.any { it.indicator == ChatIndicator.AWAITING_INPUT }
+            val working = agents.count { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING }
+            RowChip(
+                ZIcons.Bot,
+                if (working > 0) "$working working" else "${agents.size} agent${if (agents.size == 1) "" else "s"}",
+                if (asking) attentionContainer() else scheme.primaryContainer,
+                if (asking) warningColor() else scheme.onPrimaryContainer,
+            )
+        }
+        if (sides.isNotEmpty()) RowChip(ZIcons.SideChats, "${sides.size} side chat${if (sides.size == 1) "" else "s"}", chipContainer(), scheme.onSurfaceVariant)
+        if (device != null) RowChip(if (row.deviceOnline) ZIcons.Laptop else ZIcons.Offline, device, chipContainer(), scheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RowChip(@androidx.annotation.DrawableRes icon: Int, text: String, container: androidx.compose.ui.graphics.Color, content: androidx.compose.ui.graphics.Color) {
+    Surface(shape = RoundedCornerShape(8.dp), color = container, contentColor = content) {
+        Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            ZIcon(icon, null, Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
     }
 }

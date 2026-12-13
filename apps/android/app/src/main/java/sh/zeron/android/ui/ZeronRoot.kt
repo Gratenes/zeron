@@ -60,6 +60,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -137,6 +139,7 @@ private fun MainNav(model: AppModel) {
     val route = entry?.destination?.route
     val activeChat = if (route == Routes.CHAT) entry?.arguments?.getString("id") else null
     val openHistory: () -> Unit = { scope.launch { history.open() } }
+    var homeTab by rememberSaveable { mutableStateOf(HomeTab.Sessions) }
     // The drawer's "New session" while New session is already open.
     val newSessionProject = remember { MutableSharedFlow<String?>(extraBufferCapacity = 1) }
     LaunchedEffect(wide) {
@@ -161,6 +164,8 @@ private fun MainNav(model: AppModel) {
             "search" -> if (wide) shell.searching = true else nav.navigate(Routes.SEARCH)
             "settings", "more" -> if (wide) shell.settings = Routes.SETTINGS else nav.navigate(Routes.SETTINGS)
             "archived" -> nav.navigate(Routes.ARCHIVED)
+            "inbox" -> homeTab = HomeTab.Inbox
+            "fleet" -> homeTab = HomeTab.Fleet
             "chat" -> open(route.removePrefix("chat:"))
             "welcome" -> nav.navigate(Routes.welcome(parts.getOrNull(1)))
             "cloud", "billing", "providers", "accounts" -> {
@@ -287,6 +292,13 @@ private fun MainNav(model: AppModel) {
                     onArchived = { nav.navigate(Routes.ARCHIVED) },
                     onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
                     onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
+                    tab = homeTab,
+                    onTab = { homeTab = it },
+                    onOpenDevice = { d -> nav.navigate(Routes.providers(d.id)) },
+                    onNewInProject = { projectId ->
+                        model.lastDraft = model.lastDraft.inProject(projectId, model.workspace.value?.projects)
+                        nav.navigate(Routes.NEW)
+                    },
                 )
             } else {
                 TabletShell(
@@ -419,7 +431,7 @@ private fun MainNav(model: AppModel) {
             open(id)
         })
     }
-    Toasts(model, nav, toastHosts)
+    Toasts(model, nav, toastHosts, wide)
     }
     }
     }
@@ -427,7 +439,7 @@ private fun MainNav(model: AppModel) {
 
 /** Phones: the pages chat history opens over (large screens list sessions beside the chat instead). */
 internal fun historyDrawerOn(route: String?, wide: Boolean): Boolean =
-    !wide && (route == Routes.HOME || route == Routes.CHAT || route == Routes.NEW)
+    !wide && (route == Routes.CHAT || route == Routes.NEW)
 
 /** Phones: the pages a swipe left takes home. */
 internal fun swipesHome(route: String?, wide: Boolean): Boolean = !wide && (route == Routes.CHAT || route == Routes.NEW)
@@ -541,7 +553,7 @@ fun SheetToasts(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, nav: NavHostController, hosts: ToastHosts) {
+private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, nav: NavHostController, hosts: ToastHosts, wide: Boolean) {
     val page = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         model.toasts.collect { toast ->
@@ -556,7 +568,7 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
     }
     val entry by nav.currentBackStackEntryAsState()
     val inset = when (entry?.destination?.route) {
-        Routes.HOME -> 96.dp
+        Routes.HOME -> if (wide) 96.dp else 100.dp
         Routes.CHAT, Routes.NEW -> 96.dp
         Routes.TERMINAL, Routes.SUBAGENT -> 72.dp
         Routes.WELCOME -> 120.dp
@@ -564,6 +576,9 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
     }
     SnackbarHost(page, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
 }
+
+/** Phone Home's tabs. Large screens list sessions in the sidebar instead. */
+enum class HomeTab { Sessions, Inbox, Fleet }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -577,6 +592,11 @@ private fun Home(
     onArchived: () -> Unit,
     onVoice: () -> Unit,
     onVoiceSettings: () -> Unit,
+    /** Phones: a bottom bar with Sessions, Inbox and Fleet. Null on the tablet sidebar. */
+    tab: HomeTab? = null,
+    onTab: (HomeTab) -> Unit = {},
+    onOpenDevice: (uniffi.zeron_core.DeviceView) -> Unit = {},
+    onNewInProject: (String) -> Unit = {},
 ) {
     var fabExpanded by rememberSaveable { mutableStateOf(true) }
     val fabScroll = remember {
@@ -587,39 +607,97 @@ private fun Home(
             }
         }
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Box(Modifier.fillMaxSize().nestedScroll(fabScroll)) {
-            SessionsScreen(
-                model,
-                onOpen = open,
-                onArchived = onArchived,
-                selected = selected,
-                onSearch = onSearch,
-                onSettings = onSettings,
-                searchActions = {
-                    if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                        sh.zeron.android.voice.VoiceHeaderButton(
-                            model.voice,
-                            onOpenStage = onVoice,
-                            onOpenSettings = onVoiceSettings,
-                            size = 40.dp,
-                            container = Color.Transparent,
-                        )
-                    }
-                },
+    val selection = rememberSelection()
+    val voiceButton: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+        if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
+            sh.zeron.android.voice.VoiceHeaderButton(
+                model.voice,
+                onOpenStage = onVoice,
+                onOpenSettings = onVoiceSettings,
+                size = 40.dp,
+                container = Color.Transparent,
             )
         }
-        ExtendedFloatingActionButton(
-            text = { Text("New session") },
-            icon = { ZIcon(ZIcons.NewSession, null, Modifier.size(24.dp)) },
-            onClick = onNew,
-            expanded = fabExpanded,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(16.dp),
-        )
     }
+    if (tab != null && tab != HomeTab.Sessions) androidx.activity.compose.BackHandler { onTab(HomeTab.Sessions) }
+    var newProject by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize().nestedScroll(fabScroll)) {
+            when (tab ?: HomeTab.Sessions) {
+                HomeTab.Sessions -> SessionsScreen(
+                    model,
+                    onOpen = open,
+                    onArchived = onArchived,
+                    selected = selected,
+                    onSearch = onSearch,
+                    onSettings = onSettings,
+                    searchActions = voiceButton,
+                    onOpenInbox = if (tab != null) ({ onTab(HomeTab.Inbox) }) else null,
+                    bottomPadding = if (tab != null) 112.dp else 96.dp,
+                    selection = selection,
+                )
+                HomeTab.Inbox -> InboxScreen(model, onOpen = open)
+                HomeTab.Fleet -> FleetScreen(
+                    model,
+                    onOpenDevice = onOpenDevice,
+                    onOpenProject = { p -> p.projectIds.firstOrNull()?.let(onNewInProject) },
+                    onNewProject = { newProject = true },
+                )
+            }
+        }
+        if (tab == null) {
+            ExtendedFloatingActionButton(
+                text = { Text("New session") },
+                icon = { ZIcon(ZIcons.NewSession, null, Modifier.size(24.dp)) },
+                onClick = onNew,
+                expanded = fabExpanded,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(16.dp),
+            )
+        } else {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !selection.active,
+                enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                HomeBar(model, tab, onTab, onNew)
+            }
+        }
+    }
+    if (newProject) {
+        NewProjectScreen(model, onDismiss = { newProject = false }) { id ->
+            newProject = false
+            onNewInProject(id)
+        }
+    }
+}
+
+/** Sessions, Inbox (with how many chats need you) and Fleet, beside the New session button. */
+@Composable
+private fun HomeBar(model: AppModel, tab: HomeTab, onTab: (HomeTab) -> Unit, onNew: () -> Unit) {
+    val workspace by model.workspace.collectAsState()
+    val heldSeen by model.heldSeenIds.collectAsState()
+    val needsYou = remember(workspace, heldSeen) { inboxBuckets(workspace, heldSeen).needsYou.size }
+    FloatingNavBar(
+        listOf(
+            NavItem("Sessions", ZIcons.SideChats, tab == HomeTab.Sessions) { onTab(HomeTab.Sessions) },
+            NavItem("Inbox", ZIcons.Inbox, tab == HomeTab.Inbox, badge = needsYou) { onTab(HomeTab.Inbox) },
+            NavItem("Fleet", ZIcons.Fleet, tab == HomeTab.Fleet) { onTab(HomeTab.Fleet) },
+        ),
+        Modifier.navigationBarsPadding().padding(bottom = 12.dp),
+        trailing = {
+            androidx.compose.material3.FloatingActionButton(
+                onClick = onNew,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                modifier = Modifier.size(64.dp).semantics { contentDescription = "New session" },
+            ) { ZIcon(ZIcons.NewSession, null, Modifier.size(26.dp)) }
+        },
+    )
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)

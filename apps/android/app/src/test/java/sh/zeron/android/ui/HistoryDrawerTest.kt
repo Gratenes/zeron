@@ -164,9 +164,10 @@ class HistoryDrawerTest {
         assertTrue(drawerTakesKeyboard(1f))
     }
 
-    @Test fun theDrawerOpensOnlyOverHomeChatsAndNewSessionOnPhones() {
-        for (route in listOf(Routes.HOME, Routes.CHAT, Routes.NEW)) assertTrue(route, historyDrawerOn(route, wide = false))
-        for (route in listOf(Routes.SEARCH, Routes.SETTINGS, Routes.VOICE, Routes.TERMINAL, null)) assertFalse("$route", historyDrawerOn(route, wide = false))
+    @Test fun theDrawerOpensOnlyOverChatsAndNewSessionOnPhones() {
+        for (route in listOf(Routes.CHAT, Routes.NEW)) assertTrue(route, historyDrawerOn(route, wide = false))
+        // Home has a bottom bar instead; a drag there only scrolls.
+        for (route in listOf(Routes.HOME, Routes.SEARCH, Routes.SETTINGS, Routes.VOICE, Routes.TERMINAL, null)) assertFalse("$route", historyDrawerOn(route, wide = false))
         assertFalse(historyDrawerOn(Routes.CHAT, wide = true))
     }
 
