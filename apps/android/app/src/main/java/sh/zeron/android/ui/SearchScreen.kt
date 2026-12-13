@@ -2,6 +2,8 @@ package sh.zeron.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -89,7 +91,7 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
         }
         item {
             Text(
-                if (query.isBlank()) "Recent" else "${results.size} results",
+                if (query.isBlank()) "Recent" else if (results.size == 1) "1 result" else "${results.size} results",
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 28.dp, top = 8.dp, bottom = 6.dp),
@@ -98,6 +100,26 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
         itemsIndexed(results, key = { _, r -> r.id }) { i, row ->
             Box(Modifier.padding(horizontal = 16.dp)) {
                 SessionItem(row, i, results.size, actions)
+            }
+        }
+        if (results.isEmpty()) {
+            item("empty") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ZIcon(ZIcons.Search, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        if (query.isBlank()) "No sessions yet" else "Nothing matches \u201C${query.trim()}\u201D",
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Search looks at titles, projects, branches and the latest message.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
             }
         }
     }

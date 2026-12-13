@@ -558,7 +558,8 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             supportingContent = { Subline(row) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusLabel(row)
+                    // Search lists archived sessions too: say so.
+                    if (row.archived) ArchivedTag() else StatusLabel(row)
                     row.pullRequest?.let { PrBadge(it.number, it.state) }
                 }
             },
@@ -643,6 +644,17 @@ private fun Subline(row: SessionRow) {
             ZIcon(ZIcons.Branch, null, Modifier.size(14.dp), tint = muted.copy(alpha = 0.7f))
             Spacer(Modifier.width(3.dp))
             Text(branch, style = MaterialTheme.typography.bodyMedium, color = muted.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ArchivedTag() {
+    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurfaceVariant) {
+        Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            ZIcon(ZIcons.Archive, null, Modifier.size(13.dp))
+            Spacer(Modifier.width(3.dp))
+            Text("Archived", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
