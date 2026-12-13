@@ -49,14 +49,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
@@ -475,7 +471,7 @@ private fun LazyListScope.group(
     val (shown, toggle) = groupRows(rows, collapsed, cappable = onExpand != null, expanded)
     itemsIndexed(shown, key = { _, r -> "$id/${r.id}" }) { i, row ->
         Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-            SwipeableSessionRow(row, i, shown.size, actions)
+            SessionItem(row, i, shown.size, actions)
         }
     }
     if (toggle != null) {
@@ -484,48 +480,6 @@ private fun LazyListScope.group(
                 TextButton(onClick = { onExpand?.invoke(!expanded) }) { Text(toggle) }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SwipeableSessionRow(row: SessionRow, index: Int, count: Int, actions: RowActions) {
-    val state = rememberSwipeToDismissBoxState()
-    val scope = rememberCoroutineScope()
-    val shape = segmentedShapes(index, count).shape
-    SwipeToDismissBox(
-        state = state,
-        onDismiss = {
-            when (it) {
-                SwipeToDismissBoxValue.EndToStart -> actions.archive(row)
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    actions.model.setPinned(row.id, !row.pinned)
-                    scope.launch { state.reset() }
-                }
-                else -> Unit
-            }
-        },
-        backgroundContent = {
-            val pinning = state.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            Surface(
-                Modifier.fillMaxSize(),
-                shape = shape,
-                color = if (pinning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
-            ) {
-                Box(
-                    Modifier.padding(horizontal = 28.dp),
-                    contentAlignment = if (pinning) Alignment.CenterStart else Alignment.CenterEnd,
-                ) {
-                    if (pinning) {
-                        ZIcon(ZIcons.Pin, if (row.pinned) "Unpin" else "Pin", tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                    } else {
-                        ZIcon(ZIcons.Archive, "Archive", tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                    }
-                }
-            }
-        },
-    ) {
-        SessionItem(row, index, count, actions)
     }
 }
 

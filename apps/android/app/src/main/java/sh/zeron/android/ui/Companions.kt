@@ -37,11 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -334,9 +331,10 @@ fun CompanionsContent(
                 item("side-fork") { ActionRow(ZIcons.Fork, if (forking) "Forking…" else "Fork this chat", 1, 2, Modifier.animateItem(), busy = forking) { fork() } }
             } else {
                 itemsIndexed(c.sideChats, key = { _, r -> "side/${r.id}" }) { i, row ->
-                    Swipeable(ZIcons.Archive, "Archive", Modifier.animateItem(), onSwipe = { model.archive(row.id) }, index = i, count = c.sideChats.size) {
-                        SideChatRow(row, i, c.sideChats.size) { dismissThen { onOpenSideChat(row.id) } }
-                    }
+                    WithRowMenu(
+                        listOf(MenuAction("Archive", ZIcons.Archive, destructive = true) { model.archive(row.id) }),
+                        Modifier.animateItem(),
+                    ) { onMenu -> SideChatRow(row, i, c.sideChats.size, onMenu) { dismissThen { onOpenSideChat(row.id) } } }
                 }
             }
             header(CompanionSection.Terminals) {
@@ -347,9 +345,10 @@ fun CompanionsContent(
                 item("term-new") { ActionRow(ZIcons.Terminal, "New terminal", 0, 1, Modifier.animateItem()) { dismissThen { onOpenTerminal(null) } } }
             } else {
                 itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
-                    Swipeable(ZIcons.Close, "Close", Modifier.animateItem(), onSwipe = { model.terminals.close(tab) }, index = i, count = c.terminals.size, destructive = true) {
-                        TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size) { dismissThen { onOpenTerminal(tab) } }
-                    }
+                    WithRowMenu(
+                        listOf(MenuAction("Close terminal", ZIcons.Close, destructive = true) { model.terminals.close(tab) }),
+                        Modifier.animateItem(),
+                    ) { onMenu -> TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size, onMenu) { dismissThen { onOpenTerminal(tab) } } }
                 }
             }
         }
@@ -660,9 +659,10 @@ private val ASK_INSET = 76.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SideChatRow(row: SessionRow, index: Int, count: Int, onClick: () -> Unit) {
+private fun SideChatRow(row: SessionRow, index: Int, count: Int, onLongClick: () -> Unit, onClick: () -> Unit) {
     SegmentedListItem(
         onClick = onClick,
+        onLongClick = onLongClick,
         shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
         leadingContent = { HarnessTile(row) },
@@ -680,7 +680,7 @@ private fun SideChatRow(row: SessionRow, index: Int, count: Int, onClick: () -> 
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TerminalRow(tab: TerminalTab, host: String, index: Int, count: Int, onClick: () -> Unit) {
+private fun TerminalRow(tab: TerminalTab, host: String, index: Int, count: Int, onLongClick: () -> Unit, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (status, tone) = when (tab.phase) {
         is TerminalPhase.Live, is TerminalPhase.Connecting -> "Live" to successColor()
@@ -689,6 +689,7 @@ private fun TerminalRow(tab: TerminalTab, host: String, index: Int, count: Int, 
     }
     SegmentedListItem(
         onClick = onClick,
+        onLongClick = onLongClick,
         shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
         leadingContent = { Tile(chipContainer()) { ZIcon(ZIcons.Terminal, null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant) } },
@@ -723,35 +724,16 @@ private fun ActionRow(@DrawableRes icon: Int, text: String, index: Int, count: I
     ) { Text(text, style = MaterialTheme.typography.titleMediumEmphasized, color = scheme.primary) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** A row whose actions sit behind a long press: rows never swipe, so a stray drag can't archive or close anything. */
 @Composable
-private fun Swipeable(
-    @DrawableRes icon: Int,
-    label: String,
-    modifier: Modifier,
-    onSwipe: () -> Unit,
-    index: Int,
-    count: Int,
-    destructive: Boolean = false,
-    content: @Composable () -> Unit,
-) {
-    val state = rememberSwipeToDismissBoxState()
+private fun WithRowMenu(actions: List<MenuAction>, modifier: Modifier, row: @Composable (onMenu: () -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val view = LocalView.current
     Box(modifier.padding(bottom = ListItemDefaults.SegmentedGap)) {
-        SwipeToDismissBox(
-            state = state,
-            enableDismissFromStartToEnd = false,
-            onDismiss = { if (it == SwipeToDismissBoxValue.EndToStart) onSwipe() },
-            backgroundContent = {
-                val scheme = MaterialTheme.colorScheme
-                Surface(
-                    Modifier.fillMaxSize(),
-                    shape = segmentedShapes(index, count).shape,
-                    color = if (destructive) scheme.errorContainer else scheme.tertiaryContainer,
-                    contentColor = if (destructive) scheme.onErrorContainer else scheme.onTertiaryContainer,
-                ) {
-                    Box(Modifier.padding(horizontal = 28.dp), contentAlignment = Alignment.CenterEnd) { ZIcon(icon, label) }
-                }
-            },
-        ) { content() }
+        row {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            open = true
+        }
+        ActionMenu(open, { open = false }, actions)
     }
 }
