@@ -1,5 +1,9 @@
+import { kCurrentWorker } from "miniflare";
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+
+// A throwaway, test-only KEK (base64 of 32 bytes) for the in-process vault.
+const TEST_VAULT_KEK = "emVyb24tdmF1bHQtd29ya2VyZC10ZXN0LWtlay0zMmI=";
 
 // Runtime-real test tier: runs inside actual workerd via
 // @cloudflare/vitest-pool-workers, against a real SQLite-backed Durable
@@ -25,9 +29,17 @@ export default defineConfig({
           CHAT_ROOMS: { className: "ChatRoom", useSQLite: true },
           PREVIEW_ROOMS: { className: "PreviewRoom", useSQLite: true },
           REGISTRY_ROOMS: { className: "RegistryRoom", useSQLite: true },
-          KEY_DIRECTORY: { className: "KeyDirectory", useSQLite: true }
+          KEY_DIRECTORY: { className: "KeyDirectory", useSQLite: true },
+          // The real vault (edge/vault), run in this same worker so /vault/*
+          // reaches its real Durable Objects over a real service binding.
+          VAULT_DEVICES: { className: "VaultDevices", useSQLite: true },
+          VAULT_ACCOUNTS: { className: "VaultAccount", useSQLite: true },
+          VAULT_CONNECTIONS: { className: "VaultConnections", useSQLite: true }
         },
-        bindings: { AUTH_MODE: "dev", WORKOS_CLIENT_ID: "test-only" }
+        serviceBindings: {
+          VAULT: { name: kCurrentWorker, entrypoint: "VaultApi" }
+        },
+        bindings: { AUTH_MODE: "dev", WORKOS_CLIENT_ID: "test-only", VAULT_KEK: TEST_VAULT_KEK }
       }
     })
   ],

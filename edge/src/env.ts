@@ -12,6 +12,11 @@ export interface Env {
    * key-directory.ts). Optional: unbound, /plugin-keys answers 503 and no
    * dial is ever stamped. */
   KEY_DIRECTORY?: DurableObjectNamespace<import("./key-directory").KeyDirectory>;
+  /** The credential vault Worker (edge/vault) over a service binding,
+   * `entrypoint: "VaultApi"`: MCP connections (one shared OAuth client per
+   * server) and provider credentials behind `/vault/:orgId/*`
+   * (vault-routes.ts). Optional: unbound, those routes answer 503. */
+  VAULT?: import("../vault/src/api").VaultRpc;
   BLOBS: R2Bucket;
   /** Release artifacts (headless tarballs, dmgs, latest.txt) served at
    * /releases/* for the curl-install flow. */

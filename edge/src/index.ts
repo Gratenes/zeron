@@ -35,6 +35,7 @@
  *   GET|PUT  /chat2/:chatId/diff
  *   GET  /chat2/:chatId/stats
  *   POST /chat2/:chatId/reset
+ *   *    /vault/:orgId/*              — credential vault + MCP connections (VAULT binding)
  */
 import { authenticate } from "./auth";
 import { chatRoute } from "./chat-route";
@@ -45,6 +46,7 @@ import { dialDeviceRoom } from "./device-link";
 import { forward } from "./forward";
 import { KeyDirectory } from "./key-directory";
 import { handlePluginKeyRoute } from "./plugin-keys";
+import { handleVaultRoute } from "./vault-routes";
 import { SessionRoom } from "./session-room";
 import { previewRoute } from "./preview-route";
 import { PreviewRoom } from "./preview-room";
@@ -140,6 +142,8 @@ export default {
 
     const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeys) return pluginKeys;
+    const vaultRouted = await handleVaultRoute(request, env, auth, url);
+    if (vaultRouted) return vaultRouted;
 
     const preview = previewRoute(request, env, auth);
     if (preview) return preview;

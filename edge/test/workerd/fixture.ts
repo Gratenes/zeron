@@ -9,6 +9,8 @@ export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
 export { KeyDirectory } from "../../src/key-directory";
+export { VaultApi, VaultAccount, VaultConnections, VaultDevices } from "../../vault/src/index";
+import { handleVaultRoute } from "../../src/vault-routes";
 import { DurableObject } from "cloudflare:workers";
 
 /** Bare SQLite-backed DO; tests reach its real `ctx.storage.sql` via
@@ -26,6 +28,8 @@ export default {
     if (!auth) return new Response("Unauthorized", { status: 401 });
     const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeys) return pluginKeys;
+    const vaultRouted = await handleVaultRoute(request, env, auth, url);
+    if (vaultRouted) return vaultRouted;
     const parts = url.pathname.split("/").filter(Boolean);
     if (parts[0] === "device" && parts[1] && parts[2] === "ws" && /^[A-Za-z0-9_-]{1,128}$/.test(parts[1])) {
       return dialDeviceRoom(env, auth, request, url, parts[1]);

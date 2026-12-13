@@ -8,6 +8,8 @@ declare module "cloudflare:test" {
     PREVIEW_ROOMS: DurableObjectNamespace;
     REGISTRY_ROOMS: DurableObjectNamespace;
     KEY_DIRECTORY: DurableObjectNamespace<import("../../src/key-directory").KeyDirectory>;
+    VAULT_CONNECTIONS: DurableObjectNamespace;
+    VAULT: import("../../vault/src/api").VaultRpc;
     AUTH_MODE: string;
   }
 }
