@@ -1073,6 +1073,8 @@ impl DemoHost {
             harness.supports_steering = Some(true);
             harness.steering_mode = Some("step-boundary".into());
             harness.enabled = Some(true);
+            harness.access_modes = ["supervised", "auto-accept-edits", "auto", "full-access"].map(String::from).to_vec();
+            harness.supports_plan = true;
         }
         list.push(HarnessInfo {
             id: "opencode".into(),
@@ -1082,6 +1084,8 @@ impl DemoHost {
             reasoning_levels: Vec::new(),
             installed: true,
             enabled: Some(true),
+            access_modes: ["supervised", "auto-accept-edits", "full-access"].map(String::from).to_vec(),
+            supports_plan: true,
         });
         list
     }

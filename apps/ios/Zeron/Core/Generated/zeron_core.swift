@@ -7186,15 +7186,31 @@ public struct ChatConfig: Equatable, Hashable {
     public var reasoning: String?
     public var modelOptions: [String: String]
     public var sandbox: SandboxLevel
+    /**
+     * None keeps the chat's current access (or the default, full access, for a new chat).
+     */
+    public var access: AccessMode?
+    /**
+     * None keeps the chat's current plan mode (off for a new chat).
+     */
+    public var plan: Bool?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(harness: String, model: String?, reasoning: String?, modelOptions: [String: String], sandbox: SandboxLevel) {
+    public init(harness: String, model: String?, reasoning: String?, modelOptions: [String: String], sandbox: SandboxLevel, 
+        /**
+         * None keeps the chat's current access (or the default, full access, for a new chat).
+         */access: AccessMode? = nil, 
+        /**
+         * None keeps the chat's current plan mode (off for a new chat).
+         */plan: Bool? = nil) {
         self.harness = harness
         self.model = model
         self.reasoning = reasoning
         self.modelOptions = modelOptions
         self.sandbox = sandbox
+        self.access = access
+        self.plan = plan
     }
 
     
@@ -7217,7 +7233,9 @@ public struct FfiConverterTypeChatConfig: FfiConverterRustBuffer {
                 model: FfiConverterOptionString.read(from: &buf), 
                 reasoning: FfiConverterOptionString.read(from: &buf), 
                 modelOptions: FfiConverterDictionaryStringString.read(from: &buf), 
-                sandbox: FfiConverterTypeSandboxLevel.read(from: &buf)
+                sandbox: FfiConverterTypeSandboxLevel.read(from: &buf), 
+                access: FfiConverterOptionTypeAccessMode.read(from: &buf), 
+                plan: FfiConverterOptionBool.read(from: &buf)
         )
     }
 
@@ -7227,6 +7245,8 @@ public struct FfiConverterTypeChatConfig: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.reasoning, into: &buf)
         FfiConverterDictionaryStringString.write(value.modelOptions, into: &buf)
         FfiConverterTypeSandboxLevel.write(value.sandbox, into: &buf)
+        FfiConverterOptionTypeAccessMode.write(value.access, into: &buf)
+        FfiConverterOptionBool.write(value.plan, into: &buf)
     }
 }
 
@@ -9026,10 +9046,18 @@ public struct HarnessInfo: Equatable, Hashable {
     public var enabled: Bool?
     public var offered: Bool
     public var midTurnSteering: Bool?
+    /**
+     * Empty when the engine predates access modes: offer no choice then.
+     */
+    public var accessModes: [AccessMode]
+    public var supportsPlan: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, label: String, supportsSteering: Bool?, steeringMode: String?, reasoningLevels: [String], installed: Bool, enabled: Bool?, offered: Bool, midTurnSteering: Bool?) {
+    public init(id: String, label: String, supportsSteering: Bool?, steeringMode: String?, reasoningLevels: [String], installed: Bool, enabled: Bool?, offered: Bool, midTurnSteering: Bool?, 
+        /**
+         * Empty when the engine predates access modes: offer no choice then.
+         */accessModes: [AccessMode], supportsPlan: Bool) {
         self.id = id
         self.label = label
         self.supportsSteering = supportsSteering
@@ -9039,6 +9067,8 @@ public struct HarnessInfo: Equatable, Hashable {
         self.enabled = enabled
         self.offered = offered
         self.midTurnSteering = midTurnSteering
+        self.accessModes = accessModes
+        self.supportsPlan = supportsPlan
     }
 
     
@@ -9065,7 +9095,9 @@ public struct FfiConverterTypeHarnessInfo: FfiConverterRustBuffer {
                 installed: FfiConverterBool.read(from: &buf), 
                 enabled: FfiConverterOptionBool.read(from: &buf), 
                 offered: FfiConverterBool.read(from: &buf), 
-                midTurnSteering: FfiConverterOptionBool.read(from: &buf)
+                midTurnSteering: FfiConverterOptionBool.read(from: &buf), 
+                accessModes: FfiConverterSequenceTypeAccessMode.read(from: &buf), 
+                supportsPlan: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -9079,6 +9111,8 @@ public struct FfiConverterTypeHarnessInfo: FfiConverterRustBuffer {
         FfiConverterOptionBool.write(value.enabled, into: &buf)
         FfiConverterBool.write(value.offered, into: &buf)
         FfiConverterOptionBool.write(value.midTurnSteering, into: &buf)
+        FfiConverterSequenceTypeAccessMode.write(value.accessModes, into: &buf)
+        FfiConverterBool.write(value.supportsPlan, into: &buf)
     }
 }
 
@@ -13461,6 +13495,89 @@ public func FfiConverterTypeWorktreeSpec_lift(_ buf: RustBuffer) throws -> Workt
 public func FfiConverterTypeWorktreeSpec_lower(_ value: WorktreeSpec) -> RustBuffer {
     return FfiConverterTypeWorktreeSpec.lower(value)
 }
+
+
+/**
+ * When the agent asks before acting. Harnesses honor a subset ([HarnessInfo::access_modes]).
+ */
+
+public enum AccessMode: Equatable, Hashable {
+    
+    case supervised
+    case autoAcceptEdits
+    case auto
+    case fullAccess
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AccessMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAccessMode: FfiConverterRustBuffer {
+    typealias SwiftType = AccessMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AccessMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .supervised
+        
+        case 2: return .autoAcceptEdits
+        
+        case 3: return .auto
+        
+        case 4: return .fullAccess
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AccessMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .supervised:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .autoAcceptEdits:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .auto:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .fullAccess:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccessMode_lift(_ buf: RustBuffer) throws -> AccessMode {
+    return try FfiConverterTypeAccessMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAccessMode_lower(_ value: AccessMode) -> RustBuffer {
+    return FfiConverterTypeAccessMode.lower(value)
+}
+
 
 
 
@@ -18664,6 +18781,30 @@ fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAccessMode: FfiConverterRustBuffer {
+    typealias SwiftType = AccessMode?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAccessMode.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAccessMode.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
     typealias SwiftType = AuthCallback?
 
@@ -20000,6 +20141,31 @@ fileprivate struct FfiConverterSequenceTypeWidget: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWidget.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAccessMode: FfiConverterRustBuffer {
+    typealias SwiftType = [AccessMode]
+
+    public static func write(_ value: [AccessMode], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAccessMode.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccessMode] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AccessMode]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAccessMode.read(from: &buf))
         }
         return seq
     }

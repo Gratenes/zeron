@@ -704,6 +704,37 @@ pub enum SandboxLevel {
     DangerFullAccess,
 }
 
+/// When the agent asks before acting. Harnesses honor a subset ([HarnessInfo::access_modes]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AccessMode {
+    Supervised,
+    AutoAcceptEdits,
+    Auto,
+    FullAccess,
+}
+
+impl From<zeron_proto::AccessMode> for AccessMode {
+    fn from(a: zeron_proto::AccessMode) -> Self {
+        match a {
+            zeron_proto::AccessMode::Supervised => AccessMode::Supervised,
+            zeron_proto::AccessMode::AutoAcceptEdits => AccessMode::AutoAcceptEdits,
+            zeron_proto::AccessMode::Auto => AccessMode::Auto,
+            zeron_proto::AccessMode::FullAccess => AccessMode::FullAccess,
+        }
+    }
+}
+
+impl From<AccessMode> for zeron_proto::AccessMode {
+    fn from(a: AccessMode) -> Self {
+        match a {
+            AccessMode::Supervised => zeron_proto::AccessMode::Supervised,
+            AccessMode::AutoAcceptEdits => zeron_proto::AccessMode::AutoAcceptEdits,
+            AccessMode::Auto => zeron_proto::AccessMode::Auto,
+            AccessMode::FullAccess => zeron_proto::AccessMode::FullAccess,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ChatConfig {
     pub harness: String,
@@ -711,6 +742,12 @@ pub struct ChatConfig {
     pub reasoning: Option<String>,
     pub model_options: HashMap<String, String>,
     pub sandbox: SandboxLevel,
+    /// None keeps the chat's current access (or the default, full access, for a new chat).
+    #[uniffi(default = None)]
+    pub access: Option<AccessMode>,
+    /// None keeps the chat's current plan mode (off for a new chat).
+    #[uniffi(default = None)]
+    pub plan: Option<bool>,
 }
 
 fn wire<T: serde::Serialize>(value: &T) -> String {
@@ -747,6 +784,8 @@ impl From<&zc::ChatConfig> for ChatConfig {
                 zeron_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
                 zeron_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
             },
+            access: Some(c.access.into()),
+            plan: Some(c.plan),
         }
     }
 }
@@ -773,8 +812,8 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
                 SandboxLevel::WorkspaceWrite => zeron_proto::SandboxLevel::WorkspaceWrite,
                 SandboxLevel::DangerFullAccess => zeron_proto::SandboxLevel::DangerFullAccess,
             },
-            access: Default::default(),
-            plan: false,
+            access: c.access.map(Into::into).unwrap_or_default(),
+            plan: c.plan.unwrap_or(false),
         })
     }
 }
@@ -824,6 +863,9 @@ pub struct HarnessInfo {
     pub enabled: Option<bool>,
     pub offered: bool,
     pub mid_turn_steering: Option<bool>,
+    /// Empty when the engine predates access modes: offer no choice then.
+    pub access_modes: Vec<AccessMode>,
+    pub supports_plan: bool,
 }
 
 impl From<zc::catalog::HarnessInfo> for HarnessInfo {
@@ -838,6 +880,13 @@ impl From<zc::catalog::HarnessInfo> for HarnessInfo {
             reasoning_levels: h.reasoning_levels,
             installed: h.installed,
             enabled: h.enabled,
+            access_modes: h
+                .access_modes
+                .iter()
+                .filter_map(|m| from_wire::<zeron_proto::AccessMode>(m, "access mode").ok())
+                .map(Into::into)
+                .collect(),
+            supports_plan: h.supports_plan,
         }
     }
 }

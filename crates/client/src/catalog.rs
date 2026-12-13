@@ -16,6 +16,11 @@ pub struct HarnessInfo {
     pub installed: bool,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Access modes the harness honors, as kebab-case wire names. Empty from engines that predate them.
+    #[serde(default)]
+    pub access_modes: Vec<String>,
+    #[serde(default)]
+    pub supports_plan: bool,
 }
 
 fn default_true() -> bool {
@@ -32,6 +37,8 @@ impl HarnessInfo {
             reasoning_levels: Vec::new(),
             installed: true,
             enabled: None,
+            access_modes: Vec::new(),
+            supports_plan: false,
         }
     }
 
