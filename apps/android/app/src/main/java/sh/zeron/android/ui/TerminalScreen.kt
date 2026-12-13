@@ -179,11 +179,18 @@ fun TerminalScreen(
         model.toast("Added to message")
     }
 
+    var confirmClose by remember { mutableStateOf<TerminalTab?>(null) }
     fun closeCurrent() {
         val tab = current ?: return
         store.close(tab)
         val next = store.tabs(chatId).firstOrNull()
         if (next != null) show(next) else onBack()
+    }
+    confirmClose?.let { tab ->
+        CloseTerminalDialog(tab, onDismiss = { confirmClose = null }) {
+            confirmClose = null
+            if (tab == current) closeCurrent() else store.close(tab)
+        }
     }
 
     val tab = current
@@ -250,7 +257,7 @@ fun TerminalScreen(
                             },
                             tab?.let { t -> MenuAction("Clear screen", ZIcons.Restart) { t.session.typeText("l", KeyModifiers(ctrl = true, alt = false, shift = false)) } },
                         ),
-                        listOfNotNull(tab?.let { MenuAction("Close terminal", ZIcons.Close, destructive = true) { closeCurrent() } }),
+                        listOfNotNull(tab?.let { MenuAction("Close terminal", ZIcons.Close, destructive = true) { if (it.isLive) confirmClose = it else closeCurrent() } }),
                     ),
                 )
             }
@@ -505,4 +512,17 @@ private fun RepeatingKey(@DrawableRes icon: Int, label: String, onKey: () -> Uni
 @Composable
 private fun KeyDivider() {
     VerticalDivider(Modifier.height(22.dp).padding(horizontal = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Closing ends the shell and whatever runs in it, so a live terminal asks first. */
+@Composable
+fun CloseTerminalDialog(tab: TerminalTab, onDismiss: () -> Unit, onClose: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { ZIcon(ZIcons.Terminal, null) },
+        title = { Text("Close ${tab.name}?") },
+        text = { Text("Its shell ends, along with anything still running in it.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Close", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

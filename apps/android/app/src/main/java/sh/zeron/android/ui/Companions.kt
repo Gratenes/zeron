@@ -244,6 +244,13 @@ fun CompanionsContent(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     var forking by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf<TerminalTab?>(null) }
+    closing?.let { tab ->
+        CloseTerminalDialog(tab, onDismiss = { closing = null }) {
+            closing = null
+            model.terminals.close(tab)
+        }
+    }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -346,7 +353,7 @@ fun CompanionsContent(
             } else {
                 itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
                     WithRowMenu(
-                        listOf(MenuAction("Close terminal", ZIcons.Close, destructive = true) { model.terminals.close(tab) }),
+                        listOf(MenuAction("Close terminal", ZIcons.Close, destructive = true) { if (tab.isLive) closing = tab else model.terminals.close(tab) }),
                         Modifier.animateItem(),
                     ) { onMenu -> TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size, onMenu) { dismissThen { onOpenTerminal(tab) } } }
                 }
