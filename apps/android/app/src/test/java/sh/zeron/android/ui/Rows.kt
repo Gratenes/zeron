@@ -37,10 +37,27 @@ fun testWorkspace(
     sections: List<SectionView> = emptyList(),
     recent: List<SessionRow> = emptyList(),
     archived: List<SessionRow> = emptyList(),
+    projects: List<uniffi.zeron_core.ProjectView> = emptyList(),
 ) = WorkspaceSnapshot(
     revision = 1u, computedAtMs = 0, pinsReady = true, synced = true,
     front = FrontPage(pinned = pinned, sections = sections, recent = recent),
-    projects = emptyList(), projectless = emptyList(),
+    projects = projects, projectless = emptyList(),
     pullRequests = PullRequestGroups(open = emptyList(), merged = emptyList(), closed = emptyList()),
     archived = archived, devices = emptyList(),
+)
+
+fun testProject(
+    id: String,
+    groupKey: String = id,
+    deviceName: String? = null,
+    sessions: List<SessionRow> = emptyList(),
+) = uniffi.zeron_core.ProjectView(
+    id = id, name = groupKey, path = "/src/$groupKey", colorIndex = 0u, deviceId = deviceName ?: "mac", deviceName = deviceName,
+    deviceOnline = true, isCloud = false, githubRepo = null, gitDetected = true, createdAtMs = 0, groupKey = groupKey,
+    groupName = groupKey, indicator = ChatIndicator.IDLE, unseenCount = 0u, sessions = sessions,
+)
+
+fun testDevice(id: String, online: Boolean = true, host: Boolean = true, self: Boolean = false) = uniffi.zeron_core.DeviceView(
+    id = id, name = id, platform = "linux", online = online, lastSeenMs = null, version = null, capabilities = emptyList(),
+    isExecutionHost = host, isSelf = self, sessionCount = 0u,
 )
