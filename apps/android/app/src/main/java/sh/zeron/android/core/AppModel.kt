@@ -689,6 +689,93 @@ class AppModel(private val app: Application) {
         toast("Archived", "Undo") { unarchive(id) }
     }
 
+    /** Several at once (select mode), with one Undo. */
+    fun archive(ids: List<String>) {
+        if (ids.size == 1) return archive(ids[0])
+        ids.forEach { id -> attempt("archive") { _client.value?.archiveSession(id) } }
+        toast("${ids.size} sessions archived", "Undo") { ids.forEach(::unarchive) }
+    }
+
+    fun unarchive(ids: List<String>) {
+        ids.forEach(::unarchive)
+        toast(if (ids.size == 1) "Unarchived" else "${ids.size} sessions unarchived", "Undo") {
+            ids.forEach { id -> attempt("archive") { _client.value?.archiveSession(id) } }
+        }
+    }
+
+    /** Pins all of [ids], or unpins them all when every one is pinned already. */
+    fun togglePins(ids: List<String>) {
+        val rows = ids.mapNotNull(::row)
+        val pin = rows.any { !it.pinned }
+        val changed = rows.filter { it.pinned != pin }.map { it.id }
+        if (changed.size == 1) return setPinned(changed[0], pin)
+        changed.forEach { setPinned(it, pin, undoable = false) }
+        toast("${changed.size} sessions ${if (pin) "pinned" else "unpinned"}", "Undo") { changed.forEach { setPinned(it, !pin, undoable = false) } }
+    }
+
+    fun move(ids: List<String>, toSection: String?) {
+        if (ids.size == 1) return move(ids[0], toSection)
+        val from = ids.associateWith { row(it)?.sectionId }
+        ids.forEach { move(it, toSection, undoable = false) }
+        val name = toSection?.let { s -> _workspace.value?.front?.sections?.firstOrNull { it.id == s }?.name }
+        toast(if (name != null) "${ids.size} sessions moved to $name" else "${ids.size} sessions moved out of their sections", "Undo") {
+            from.forEach { (id, section) -> move(id, section, undoable = false) }
+        }
+    }
+
+    /** Snoozes a chat on every device until [untilMs]. It wakes early if it needs you or fails. */
+    fun sleep(ids: List<String>, untilMs: Long, label: String) {
+        val failed = ids.count { id -> runCatching { _client.value?.sleepSession(id, untilMs) }.onFailure { Log.w("Zeron", "sleep failed", it) }.isFailure }
+        if (failed == ids.size) return toast("Couldn't snooze ${if (ids.size == 1) "this chat" else "these chats"}")
+        toast(if (ids.size == 1) "Snoozed until $label" else "${ids.size} chats snoozed until $label", "Undo") { wake(ids, quiet = true) }
+    }
+
+    fun wake(ids: List<String>, quiet: Boolean = false) {
+        ids.forEach { id -> runCatching { _client.value?.sleepSession(id, null) }.onFailure { Log.w("Zeron", "wake failed", it) } }
+        if (!quiet) toast(if (ids.size == 1) "Woken up" else "${ids.size} chats woken up")
+    }
+
+    /** Marks [ids] read once their Undo has passed: the core has no way to mark a chat unread again. */
+    fun markSeenWithUndo(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val timer = scope.launch {
+            kotlinx.coroutines.delay(UNDO_HOLD_MS)
+            ids.forEach { markSeen(it) }
+            heldSeen.removeAll(ids.toSet())
+            _heldSeenFlow.value = heldSeen.toSet()
+        }
+        heldSeen.addAll(ids)
+        _heldSeenFlow.value = heldSeen.toSet()
+        toast(if (ids.size == 1) "Marked read" else "${ids.size} marked read", "Undo") {
+            timer.cancel()
+            heldSeen.removeAll(ids.toSet())
+            _heldSeenFlow.value = heldSeen.toSet()
+        }
+    }
+
+    private val heldSeen = LinkedHashSet<String>()
+    private val _heldSeenFlow = MutableStateFlow<Set<String>>(emptySet())
+    /** Chats marked read whose Undo is still on screen: lists show them as read already. */
+    val heldSeenIds: StateFlow<Set<String>> = _heldSeenFlow.asStateFlow()
+
+    /** Asks a chat whose run failed to try again. */
+    fun retry(id: String) {
+        val client = _client.value ?: return
+        try {
+            val handle = client.session(id) ?: client.openSession(id)
+            try {
+                handle.send(SendRequest("Try again.", emptyList(), null, BusyPolicy.QUEUE))
+            } finally {
+                handle.close()
+            }
+            noteDeliveryActivity()
+            toast("Asked it to try again")
+        } catch (e: Exception) {
+            Log.w("Zeron", "retry failed", e)
+            toast("Couldn't reach it to retry")
+        }
+    }
+
     fun unarchive(id: String) = attempt("unarchive") { _client.value?.unarchiveSession(id) }
     fun rename(id: String, title: String) = attempt("rename") { _client.value?.renameSession(id, title) }
     fun markSeen(id: String) = attempt("seen") { _client.value?.markSeen(id) }
