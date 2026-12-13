@@ -272,6 +272,31 @@ fn names_server(resource: &Url, server: &Url) -> bool {
     path == above || path.strip_prefix(above).is_some_and(|rest| rest.starts_with('/'))
 }
 
+const OFFLINE_ACCESS: &str = "offline_access";
+
+/// The scopes to ask for: the server's `WWW-Authenticate` hint, else the
+/// protected resource's `scopes_supported`, else the authorization server's.
+/// When the authorization server advertises `offline_access` and the chosen
+/// scopes leave it out, it is added. Resource metadata lists the resource's
+/// own scopes and never `offline_access`, and servers such as Ory Hydra issue
+/// a refresh token only when it is granted: without it the vault has nothing
+/// to refresh with, and the connection drops to signed-out when the access
+/// token expires.
+fn discovered_scopes(hint: Option<&str>, resource_scopes: &[String], server_scopes: &[String]) -> Vec<String> {
+    let mut scopes: Vec<String> = match hint {
+        Some(hint) => hint.split_whitespace().map(str::to_owned).collect(),
+        None if !resource_scopes.is_empty() => resource_scopes.to_vec(),
+        None => server_scopes.to_vec(),
+    };
+    if !scopes.is_empty()
+        && server_scopes.iter().any(|s| s == OFFLINE_ACCESS)
+        && !scopes.iter().any(|s| s == OFFLINE_ACCESS || s == "offline")
+    {
+        scopes.push(OFFLINE_ACCESS.to_owned());
+    }
+    scopes
+}
+
 fn bound_resource(
     server: &Url,
     stated: Option<&str>,
@@ -471,15 +496,11 @@ pub async fn discover_oauth(
         )
     })?;
 
-    let scopes = if let Some(hint) = hinted_scope {
-        hint.split_whitespace().map(str::to_owned).collect()
-    } else if let Some(ref p) = prm
-        && !p.scopes_supported.is_empty()
-    {
-        p.scopes_supported.clone()
-    } else {
-        auth_meta.scopes_supported
-    };
+    let scopes = discovered_scopes(
+        hinted_scope.as_deref(),
+        prm.as_ref().map(|p| p.scopes_supported.as_slice()).unwrap_or_default(),
+        &auth_meta.scopes_supported,
+    );
 
     let mut endpoints = vec![
         auth_meta.authorization_endpoint.as_str(),
@@ -1058,6 +1079,45 @@ async fn write_html_response(
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn discovered_scopes_adds_offline_access_the_server_offers() {
+        let tripo_resource = strs(&["asset:read", "task:read"]);
+        let tripo_server = strs(&["offline_access", "offline", "openid", "asset:read", "task:read"]);
+        assert_eq!(
+            discovered_scopes(None, &tripo_resource, &tripo_server),
+            strs(&["asset:read", "task:read", "offline_access"])
+        );
+        assert_eq!(
+            discovered_scopes(Some("read write"), &tripo_resource, &tripo_server),
+            strs(&["read", "write", "offline_access"])
+        );
+        assert_eq!(
+            discovered_scopes(None, &[], &tripo_server),
+            tripo_server,
+            "the server's own list already carries it, once"
+        );
+        assert_eq!(
+            discovered_scopes(Some("read offline"), &[], &tripo_server),
+            strs(&["read", "offline"]),
+            "Hydra's `offline` alias already asks for a refresh token"
+        );
+    }
+
+    #[test]
+    fn discovered_scopes_adds_nothing_the_server_does_not_offer() {
+        let resource = strs(&["mcp:read", "mcp:write"]);
+        assert_eq!(discovered_scopes(None, &resource, &strs(&["mcp:read"])), resource);
+        assert_eq!(discovered_scopes(None, &resource, &[]), resource);
+        assert!(
+            discovered_scopes(None, &[], &[]).is_empty(),
+            "no scopes at all stays no scope parameter"
+        );
+    }
 
     #[test]
     fn parse_www_authenticate_extracts_resource_metadata_and_scope() {
