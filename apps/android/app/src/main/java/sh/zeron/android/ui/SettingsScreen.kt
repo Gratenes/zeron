@@ -194,12 +194,13 @@ fun SettingsScreen(
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 SegmentedListItem(
                     onClick = { model.setCarPausesMusic(!pausesMusic) },
-                    shapes = segmentedShapes(0, 1),
+                    shapes = segmentedShapes(0, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Speaker) },
                     supportingContent = { Text("Louder: the voice plays at music volume instead of navigation-voice volume") },
                     trailingContent = { Switch(pausesMusic, { model.setCarPausesMusic(it) }) },
                 ) { Text("Pause music while Zeron talks") }
+                CarNotificationsRow()
             }
         }
         item { CarDictationSettings(model) }
@@ -448,4 +449,36 @@ private fun CarDictationSettings(model: AppModel) {
             androidx.compose.material3.TextButton(onClick = { model.removeDictationModel() }) { Text("Remove downloaded model") }
         }
     }
+}
+
+/**
+ * Agent reports reach the car as notifications. Onboarding no longer asks for that permission
+ * (Android has no agent push yet), so it is asked for here, where it is used.
+ */
+@Composable
+private fun CarNotificationsRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun granted() = android.os.Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var allowed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(granted()) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { allowed = granted() }
+    SegmentedListItem(
+        onClick = {
+            if (allowed) {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                    )
+                }
+            } else {
+                ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        },
+        shapes = segmentedShapes(1, 2),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        leadingContent = { IconTile(ZIcons.Chat) },
+        supportingContent = { Text(if (allowed) "On · agent reports are read out in the car" else "Off · allow notifications so agent reports reach the car") },
+        trailingContent = { if (!allowed) androidx.compose.material3.TextButton(onClick = { ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow") } },
+    ) { Text("Agent reports in the car") }
 }

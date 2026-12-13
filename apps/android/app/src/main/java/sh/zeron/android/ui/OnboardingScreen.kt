@@ -1,9 +1,6 @@
 package sh.zeron.android.ui
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,14 +87,14 @@ import sh.zeron.android.design.ZIcons
 import kotlin.coroutines.cancellation.CancellationException
 
 private enum class OnboardingStep(val label: String) {
-    Appearance("appearance"), Sync("sync"), Github("github"), Agents("agents"), Notifications("notifications"), Done("done");
+    Appearance("appearance"), Sync("sync"), Github("github"), Agents("agents"), Done("done");
 
     val number: Int? get() = if (this == Done) null else ordinal + 1
     val previous: OnboardingStep? get() = entries.getOrNull(ordinal - 1)
     val next: OnboardingStep get() = entries.getOrNull(ordinal + 1) ?: Done
 
     companion object {
-        const val TOTAL = 5
+        const val TOTAL = 4
         fun named(name: String?) = entries.firstOrNull { it.label == name }
     }
 }
@@ -152,8 +149,6 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
     val previous = current.previous
     BackHandler(enabled = previous != null && current != OnboardingStep.Done) { previous?.let(::go) }
 
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { go(OnboardingStep.Done) }
-
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         WallpaperBackdrop(model.wallpaper, softened = current != OnboardingStep.Appearance)
         Column(
@@ -185,7 +180,6 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                         OnboardingStep.Sync -> SyncPage(model)
                         OnboardingStep.Github -> GithubPage(model) { github = true }
                         OnboardingStep.Agents -> AgentsPage(model, cloudWithheld)
-                        OnboardingStep.Notifications -> NotificationsPage()
                         OnboardingStep.Done -> DonePage(model, cloudWithheld, ::finish)
                     }
                 }
@@ -204,16 +198,9 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                         } else {
                             Ghost("Skip for now") { go(OnboardingStep.Agents) }
                         }
-                        OnboardingStep.Agents -> Forward("Continue") { go(OnboardingStep.Notifications) }
-                        OnboardingStep.Notifications -> {
-                            Ghost("Not now") { go(OnboardingStep.Done) }
-                            Spacer(Modifier.width(8.dp))
-                            Forward("Turn on") {
-                                val needed = Build.VERSION.SDK_INT >= 33 &&
-                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                if (needed) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) else go(OnboardingStep.Done)
-                            }
-                        }
+                        // No notifications step: nothing sends agent notifications to Android yet, so asking up front promised
+                        // something that never came. Features that do notify ask when they're first used.
+                        OnboardingStep.Agents -> Forward("Continue") { go(OnboardingStep.Done) }
                         OnboardingStep.Done -> Unit
                     }
                 }
@@ -510,18 +497,6 @@ private fun AgentsPage(model: AppModel, cloudWithheld: Boolean) {
             }
         }
     }
-}
-
-@Composable
-private fun NotificationsPage() {
-    Heading("Stay in the loop", "Get a notification when an agent finishes, needs an answer, or runs into trouble.")
-    InfoRows(
-        listOf(
-            Triple(ZIcons.Check, "Finished", "A session is done"),
-            Triple(ZIcons.Chat, "Needs you", "An agent is waiting on an answer"),
-            Triple(ZIcons.Warning, "Something went wrong", "A run failed"),
-        ),
-    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
