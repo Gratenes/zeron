@@ -193,6 +193,7 @@ fun InspectorPageContent(model: AppModel, shell: TabletShellState, chatId: Strin
             running = page.running,
             onBack = shell::pop,
             onOpenSubagent = { parent, doc, title, running -> shell.push(chatId, InspectorPage.Subagent(parent, doc, title, running)) },
+            onOpenChat = { id -> shell.select(id) },
         )
         is InspectorPage.SideChat -> SessionScreen(
             model,

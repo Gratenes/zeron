@@ -46,6 +46,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import sh.zeron.android.transcript.ImageLoad
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
@@ -85,6 +87,7 @@ fun SubagentScreen(
     running: Boolean,
     onBack: () -> Unit,
     onOpenSubagent: (parentId: String, docId: String, title: String, running: Boolean) -> Unit,
+    onOpenChat: (String) -> Unit = {},
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
@@ -113,11 +116,22 @@ fun SubagentScreen(
     }
     val clipboard = LocalClipboardManager.current
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var viewing by remember { mutableStateOf<sh.zeron.android.transcript.ChatImage?>(null) }
+    var sheet by remember { mutableStateOf<TextSheet?>(null) }
     val actions = remember(docId) {
+        // A subagent runs on its parent chat's computer: images and files are read from there.
+        suspend fun load(ref: String, tapped: Boolean): ImageLoad {
+            val device = model.row(rootChatId)?.deviceId ?: return ImageLoad.Failed
+            return loadChatImage(context, core, device, ref, tapped)
+        }
+        val open: (String) -> Unit = { ref -> scope.launch { (load(ref, true) as? ImageLoad.Ready)?.let { viewing = it.image } } }
         TranscriptActions(
-            openUrl = {},
-            loadImage = { _, _ -> sh.zeron.android.transcript.ImageLoad.Failed },
-            showText = { _, _, _ -> },
+            openUrl = { url -> openTranscriptUrl(context, url, open, onOpenChat) },
+            loadImage = ::load,
+            showText = { t, text, mono -> sheet = TextSheet(t, text, mono) },
+            openImage = open,
             openSubagent = { doc, t, r -> onOpenSubagent(docId, doc, t, r) },
         )
     }
@@ -143,6 +157,8 @@ fun SubagentScreen(
         }
         SubagentStatusBar(state, detail, spawn?.startedAtMs, Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp))
     }
+    viewing?.let { ImageViewer(it) { viewing = null } }
+    sheet?.let { s -> TextSheetView(s) { sheet = null } }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

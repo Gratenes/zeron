@@ -97,7 +97,48 @@ import uniffi.zeron_core.SendState
 import uniffi.zeron_core.SessionHandle
 import uniffi.zeron_core.TranscriptLoad
 
-private data class TextSheet(val title: String, val text: String, val mono: Boolean)
+internal data class TextSheet(val title: String, val text: String, val mono: Boolean)
+
+/** Reads an image from the chat's computer, holding back big ones on metered networks until tapped. */
+internal suspend fun loadChatImage(context: android.content.Context, core: uniffi.zeron_core.CoreClient, deviceId: String, ref: String, tapped: Boolean): ImageLoad {
+    val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
+    return runCatching<ImageLoad> {
+        val read = core.readAttachmentCapped(deviceId, ref, autoLoadCap(metered, tapped))
+        val bytes = read.data ?: return@runCatching ImageLoad.Deferred(read.size?.toLong())
+        withContext(Dispatchers.Default) { AnimatedImages.decode(bytes) }?.let { ImageLoad.Ready(it) } ?: ImageLoad.Failed
+    }.getOrDefault(ImageLoad.Failed)
+}
+
+/** Opens a link tapped in a transcript: web pages in a custom tab, previews in the image viewer, chat links in the app. */
+internal fun openTranscriptUrl(context: android.content.Context, url: String, openImage: (String) -> Unit, openChat: (String) -> Unit) {
+    val uri = Uri.parse(url)
+    when (uri.scheme) {
+        "http", "https" -> runCatching { CustomTabsIntent.Builder().build().launchUrl(context, uri) }
+        "zeron-preview" -> uri.getQueryParameter("ref")?.let(openImage)
+        "zeron-chat" -> uri.getQueryParameter("id")?.let(openChat)
+        else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    }
+}
+
+/** A tool's full output or a long message, in a sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TextSheetView(s: TextSheet, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Text(s.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp))
+        SelectionContainer {
+            Text(
+                s.text,
+                fontFamily = if (s.mono) GeistMono else Geist,
+                style = if (s.mono) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -170,26 +211,10 @@ fun SessionScreen(
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
     var viewing by remember { mutableStateOf<ChatImage?>(null) }
     val actions = remember(chatId) {
-        suspend fun load(ref: String, tapped: Boolean): ImageLoad {
-            val device = handle.composer().host.deviceId
-            val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
-            return runCatching<ImageLoad> {
-                val read = core.readAttachmentCapped(device, ref, autoLoadCap(metered, tapped))
-                val bytes = read.data ?: return@runCatching ImageLoad.Deferred(read.size?.toLong())
-                withContext(Dispatchers.Default) { AnimatedImages.decode(bytes) }?.let { ImageLoad.Ready(it) } ?: ImageLoad.Failed
-            }.getOrDefault(ImageLoad.Failed)
-        }
+        suspend fun load(ref: String, tapped: Boolean): ImageLoad = loadChatImage(context, core, handle.composer().host.deviceId, ref, tapped)
         val open: (String) -> Unit = { ref -> scope.launch { (load(ref, true) as? ImageLoad.Ready)?.let { viewing = it.image } } }
         TranscriptActions(
-            openUrl = { url ->
-                val uri = Uri.parse(url)
-                when (uri.scheme) {
-                    "http", "https" -> CustomTabsIntent.Builder().build().launchUrl(context, uri)
-                    "zeron-preview" -> uri.getQueryParameter("ref")?.let(open)
-                    "zeron-chat" -> uri.getQueryParameter("id")?.takeIf { it != chatId }?.let(onOpenChat)
-                    else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                }
-            },
+            openUrl = { url -> openTranscriptUrl(context, url, open) { id -> if (id != chatId) onOpenChat(id) } },
             loadImage = ::load,
             showText = { title, text, mono -> sheet = TextSheet(title, text, mono) },
             openImage = open,
@@ -409,22 +434,7 @@ fun SessionScreen(
         )
     }
 
-    sheet?.let { s ->
-        ModalBottomSheet(onDismissRequest = { sheet = null }) {
-            Text(s.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp))
-            SelectionContainer {
-                Text(
-                    s.text,
-                    fontFamily = if (s.mono) GeistMono else Geist,
-                    style = if (s.mono) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(24.dp),
-                )
-            }
-        }
-    }
+    sheet?.let { s -> TextSheetView(s) { sheet = null } }
 }
 
 internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Side chat"

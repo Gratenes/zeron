@@ -369,6 +369,7 @@ private fun MainNav(model: AppModel) {
                 running = args.getBoolean("running"),
                 onBack = { nav.popBackStack() },
                 onOpenSubagent = { parent, doc, title, running -> nav.navigate(Routes.subagent(parent, doc, title, running)) },
+                onOpenChat = { id -> open(id) },
             )
         }
         composable(Routes.VOICE) {
