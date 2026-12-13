@@ -221,7 +221,7 @@ fun SessionScreen(
     val companions = rememberCompanions(model, chatId, includeSideChats = parentId == null)
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    val deleteSession = rememberSessionDelete(model, onDeleted = onBack)
     val view = androidx.compose.ui.platform.LocalView.current
     fun newSideChat() {
         val id = model.createSideChat(parentId ?: chatId) ?: return model.toast("Couldn't start a side chat")
@@ -324,7 +324,7 @@ fun SessionScreen(
                                     }
                                 },
                             ),
-                            listOfNotNull(row?.let { MenuAction("Delete", ZIcons.Delete, destructive = true) { confirmDelete = true } }),
+                            listOfNotNull(row?.let { r -> MenuAction("Delete", ZIcons.Delete, destructive = true) { deleteSession(listOf(r)) } }),
                         ),
                     )
                 }
@@ -406,29 +406,6 @@ fun SessionScreen(
             onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.zeron_core.SubagentState.RUNNING) } },
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = { tab -> onOpenTerminal(chatId, tab?.ref?.id) },
-        )
-    }
-
-    if (confirmDelete) {
-        val name = row?.takeIf { it.hasTitle }?.title ?: "New session"
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            icon = { ZIcon(ZIcons.Delete, null) },
-            title = { Text("Delete session?") },
-            text = {
-                Text(
-                    if (row?.isCloud == true) "\u201C$name\u201D and its Cloud machine will be permanently deleted, with anything not pushed from it. This can\u2019t be undone."
-                    else "\u201C$name\u201D will be permanently deleted. This can\u2019t be undone.",
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirmDelete = false
-                    model.delete(chatId)
-                    onBack()
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
 

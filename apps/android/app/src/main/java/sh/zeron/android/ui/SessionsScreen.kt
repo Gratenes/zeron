@@ -196,7 +196,8 @@ fun SessionsScreen(
 
     // Keyed on (id, name) only: the sections carry their rows, which change with every snapshot.
     val userSections = ws?.front?.sections.orEmpty().map { it.id to it.name }
-    val actions = remember(model, onOpen, selected, userSections) {
+    val delete = rememberSessionDelete(model)
+    val actions = remember(model, onOpen, selected, userSections, delete) {
         RowActions(
             model = model,
             onOpen = onOpen,
@@ -204,6 +205,7 @@ fun SessionsScreen(
             sections = userSections,
             newSection = { chatId -> newSection = chatId ?: "" },
             selected = selected,
+            delete = { row -> delete(listOf(row)) },
         )
     }
 
@@ -404,7 +406,54 @@ class RowActions(
     val sections: List<Pair<String, String>>,
     val newSection: (String?) -> Unit,
     val selected: String? = null,
+    val delete: (SessionRow) -> Unit = { model.deleteWithUndo(listOf(it.id)) },
 )
+
+/**
+ * Deletes sessions with Undo ([AppModel.deleteWithUndo]). A Cloud session asks first instead,
+ * because its machine can't be brought back. [onDeleted] runs once the delete is under way.
+ */
+@Composable
+fun rememberSessionDelete(model: AppModel, onDeleted: () -> Unit = {}): (List<SessionRow>) -> Unit {
+    var asking by remember { mutableStateOf<List<SessionRow>?>(null) }
+    val after by androidx.compose.runtime.rememberUpdatedState(onDeleted)
+    asking?.let { rows ->
+        val name = rows.singleOrNull()?.takeIf { it.hasTitle }?.title
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            icon = { ZIcon(ZIcons.Delete, null) },
+            title = { Text(if (rows.size == 1) "Delete session?" else "Delete ${rows.size} sessions?") },
+            text = {
+                Text(
+                    if (rows.size == 1) {
+                        (if (name != null) "\u201C$name\u201D" else "This session") +
+                            " and its Cloud machine will be permanently deleted, with anything not pushed from it. This can\u2019t be undone."
+                    } else {
+                        "Their Cloud machines will be permanently deleted, with anything not pushed from them. This can\u2019t be undone."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = null
+                    model.deleteWithUndo(rows.map { it.id })
+                    after()
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
+        )
+    }
+    return remember(model) {
+        { rows ->
+            if (rows.any { it.isCloud }) {
+                asking = rows
+            } else {
+                model.deleteWithUndo(rows.map { it.id })
+                after()
+            }
+        }
+    }
+}
 
 /** Rows a home-page group shows until "Show all": long lists were slow to scroll and hard to scan. */
 internal const val GROUP_PREVIEW = 5
@@ -528,7 +577,8 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
                 MenuAction(if (row.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(row.id, !row.pinned) },
                 MenuAction("Move to section…", ZIcons.Folder) { moving = true },
                 MenuAction("Rename…", ZIcons.Rename) { renaming = true },
-                MenuAction("Archive", ZIcons.Archive, destructive = true) { actions.archive(row) },
+                MenuAction("Archive", ZIcons.Archive) { actions.archive(row) },
+                MenuAction("Delete", ZIcons.Delete, destructive = true) { actions.delete(row) },
             ),
         )
         ChoiceMenu(

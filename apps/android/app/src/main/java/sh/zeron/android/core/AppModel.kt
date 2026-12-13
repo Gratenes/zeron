@@ -105,6 +105,12 @@ class AppModel(private val app: Application) {
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
 
+    /** The core's snapshot before [heldDeletes] are taken out of it. */
+    private var rawWorkspace: WorkspaceSnapshot? = null
+
+    /** Deletes waiting out their Undo, with the timer that sends them. Their rows are hidden meanwhile. */
+    private val heldDeletes = LinkedHashMap<String, kotlinx.coroutines.Job>()
+
     private val _connectivity = MutableStateFlow<Connectivity?>(null)
     val connectivity: StateFlow<Connectivity?> = _connectivity.asStateFlow()
 
@@ -237,8 +243,11 @@ class AppModel(private val app: Application) {
         background = Executors.newSingleThreadExecutor { Thread(it, "zeron-workspace").apply { isDaemon = true } },
         main = { main.post(it) },
         currentClient = { _client.value },
-        published = { _workspace.value },
-        setPublished = { _workspace.value = it },
+        published = { rawWorkspace },
+        setPublished = {
+            rawWorkspace = it
+            _workspace.value = it.hiding(heldDeletes.keys)
+        },
         revisionOf = { it.revision },
         clientRevision = { it.workspaceRevision() },
         build = { it.workspace() },
@@ -508,6 +517,9 @@ class AppModel(private val app: Application) {
         sh.zeron.android.ui.DeviceAccountsCache.reset()
         _client.value?.shutdown()
         _client.value = null
+        heldDeletes.values.forEach { it.cancel() }
+        heldDeletes.clear()
+        rawWorkspace = null
         _workspace.value = null
         _connectivity.value = null
         if (!wasDemo) {
@@ -664,9 +676,12 @@ class AppModel(private val app: Application) {
         }
     }
 
-    fun setPinned(id: String, pinned: Boolean) = attempt("pin") {
-        val c = _client.value ?: return
-        if (pinned) c.pinSession(id) else c.unpinSession(id)
+    fun setPinned(id: String, pinned: Boolean, undoable: Boolean = true) {
+        attempt("pin") {
+            val c = _client.value ?: return
+            if (pinned) c.pinSession(id) else c.unpinSession(id)
+        }
+        if (undoable) toast(if (pinned) "Pinned" else "Unpinned", "Undo") { setPinned(id, !pinned, undoable = false) }
     }
 
     fun archive(id: String) {
@@ -678,7 +693,13 @@ class AppModel(private val app: Application) {
     fun rename(id: String, title: String) = attempt("rename") { _client.value?.renameSession(id, title) }
     fun markSeen(id: String) = attempt("seen") { _client.value?.markSeen(id) }
     fun setSectionCollapsed(id: String, collapsed: Boolean) = attempt("collapse") { _client.value?.setSectionCollapsed(id, collapsed) }
-    fun move(id: String, toSection: String?) = attempt("assign") { _client.value?.assignSection(id, toSection) }
+    fun move(id: String, toSection: String?, undoable: Boolean = true) {
+        val from = row(id)?.sectionId
+        attempt("assign") { _client.value?.assignSection(id, toSection) }
+        if (!undoable || from == toSection) return
+        val name = toSection?.let { s -> _workspace.value?.front?.sections?.firstOrNull { it.id == s }?.name }
+        toast(if (name != null) "Moved to $name" else "Moved out of its section", "Undo") { move(id, from, undoable = false) }
+    }
     fun movePin(id: String, after: String?, before: String?) = attempt("move pin") { _client.value?.movePin(id, after, before) }
     fun createSection(name: String): String? = try {
         _client.value?.createSection(name)
@@ -695,6 +716,36 @@ class AppModel(private val app: Application) {
         _client.value?.deleteSession(id)
         drafts.save(id, "")
         refreshWorkspace()
+    }
+
+    /**
+     * Deletes [ids] once their Undo has had its time: the rows leave every list now, and the
+     * delete is sent only when the snackbar ends without Undo (there is no undelete).
+     */
+    fun deleteWithUndo(ids: List<String>) {
+        val fresh = ids.filter { it !in heldDeletes }
+        if (fresh.isEmpty()) return
+        val timer = scope.launch {
+            kotlinx.coroutines.delay(UNDO_HOLD_MS)
+            for (id in fresh) {
+                heldDeletes.remove(id)
+                delete(id)
+            }
+            republish()
+        }
+        for (id in fresh) heldDeletes[id] = timer
+        republish()
+        toast(if (fresh.size == 1) "Session deleted" else "${fresh.size} sessions deleted", "Undo") {
+            timer.cancel()
+            fresh.forEach { heldDeletes.remove(it) }
+            republish()
+        }
+    }
+
+    fun isDeleting(id: String) = id in heldDeletes
+
+    private fun republish() {
+        _workspace.value = rawWorkspace?.hiding(heldDeletes.keys)
     }
 
     fun deviceName(deviceId: String): String =
@@ -822,6 +873,26 @@ class AppModel(private val app: Application) {
 }
 
 private const val REST_AFTER_MS = 30_000L
+
+/** How long a delete waits for Undo: a little past the snackbar's long duration (10 s). */
+internal const val UNDO_HOLD_MS = 10_500L
+
+/** [this] without the rows in [ids], wherever they are listed. */
+internal fun WorkspaceSnapshot.hiding(ids: Set<String>): WorkspaceSnapshot {
+    if (ids.isEmpty()) return this
+    fun List<SessionRow>.keep() = if (none { it.id in ids }) this else filter { it.id !in ids }
+    return copy(
+        front = front.copy(
+            pinned = front.pinned.keep(),
+            sections = front.sections.map { it.copy(sessions = it.sessions.keep()) },
+            recent = front.recent.keep(),
+        ),
+        projects = projects.map { it.copy(sessions = it.sessions.keep()) },
+        projectless = projectless.keep(),
+        pullRequests = pullRequests.copy(open = pullRequests.open.keep(), merged = pullRequests.merged.keep(), closed = pullRequests.closed.keep()),
+        archived = archived.keep(),
+    )
+}
 private const val REST_RECHECK_MS = 60_000L
 
 class Toast(val message: String, val action: String? = null, val run: (() -> Unit)? = null)

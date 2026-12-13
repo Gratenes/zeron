@@ -46,12 +46,14 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     var newSection by remember { mutableStateOf<String?>(null) }
+    val delete = rememberSessionDelete(model)
     val actions = RowActions(
         model = model,
         onOpen = onOpen,
         archive = { model.archive(it.id) },
         sections = workspace?.front?.sections.orEmpty().map { it.id to it.name },
         newSection = { newSection = it },
+        delete = { delete(listOf(it)) },
     )
     val results = remember(query, workspace) {
         val q = query.trim()
