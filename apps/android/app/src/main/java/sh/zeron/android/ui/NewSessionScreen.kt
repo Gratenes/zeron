@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -136,6 +138,7 @@ fun NewSessionScreen(
     val deviceId = project?.deviceId ?: draft.hostId ?: ""
     val modelsKey = if (runsOnCloud) CLOUD_MODELS else deviceId
 
+    var harnessInfo by remember(deviceId) { mutableStateOf(HarnessCatalog.cached(deviceId).orEmpty()) }
     var models by remember(modelsKey) {
         mutableStateOf(modelCache[modelsKey] ?: catalogModels().filter { !runsOnCloud || it.harness in sh.zeron.android.core.CloudStore.harnesses })
     }
@@ -156,6 +159,8 @@ fun NewSessionScreen(
         }
         if (deviceId.isEmpty()) return@LaunchedEffect
         val harnesses = runCatching { c.listHarnesses(deviceId) }.getOrNull() ?: return@LaunchedEffect
+        HarnessCatalog.remember(deviceId, harnesses)
+        harnessInfo = harnesses
         val fresh = harnesses.filter { it.offered }.flatMap { h ->
             (runCatching { c.listModels(deviceId, h.id) }.getOrNull() ?: fallbackModels(h.id)).map { ModelChoice(h.id, h.label, it) }
         }
@@ -230,16 +235,51 @@ fun NewSessionScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    HarnessMark(draft.harness, 40.dp, tint = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        "What are we building?",
-                        style = MaterialTheme.typography.headlineSmall,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 32.dp),
-                    )
+            // Where and how: each row opens the same picker the composer chips did.
+            val hasBranch = (runsOnCloud && project?.githubRepo != null) || (!runsOnCloud && project != null && project.gitDetected)
+            val harnessHere = harnessInfo.firstOrNull { it.id == draft.harness }
+            val accessShown = !runsOnCloud && ((harnessHere?.accessModes?.size ?: 0) > 1 || harnessHere?.supportsPlan == true)
+            val rows = 3 + (if (hasBranch) 1 else 0) + (if (accessShown) 1 else 0)
+            var slotIndex = 0
+            fun slot() = SetupSlot(slotIndex++, rows)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .widthIn(max = 768.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(androidx.compose.material3.ListItemDefaults.SegmentedGap),
+            ) {
+                Text(
+                    "Where and how",
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 10.dp),
+                )
+                ProjectSetup(draft, projects, onPick = { draft = it }, onNewProject = { newProject = true }, onNewCloudProject = if (model.cloudOffered) ({ cloudProject = true }) else null, slot = slot())
+                RunOnRow(draft, project, projects, hosts, workspace, runsOnCloud, cloudReach, cloud.credits, slot()) { draft = it }
+                if (runsOnCloud && project?.githubRepo != null) {
+                    CloudBranchSetup(model, draft, project.githubRepo!!, slot = slot()) { draft = it }
+                } else if (project != null && project.gitDetected) {
+                    BranchSetup(model, draft, project.deviceId, project.path, slot = slot()) { draft = it }
                 }
+                val efforts = choice?.model?.reasoningLevels.orEmpty()
+                ModelSetup(
+                    draft,
+                    choice,
+                    models,
+                    host = if (runsOnCloud) "Cloud" else project?.deviceName ?: hosts.firstOrNull { it.id == draft.hostId }?.name ?: "This computer",
+                    hostIcon = if (runsOnCloud) ZIcons.Cloud else ZIcons.Laptop,
+                    openAtStart = model.launch.companion == "model-picker",
+                    slot = slot(),
+                    badge = if (efforts.isNotEmpty()) ({
+                        val effort = draft.effort?.takeIf { it in efforts } ?: choice?.model?.defaultReasoning ?: efforts[efforts.size / 2]
+                        EffortBadge(effort, efforts) { draft = draft.copy(effort = it) }
+                    }) else null,
+                ) { draft = it }
+                if (accessShown) AccessRow(draft, harnessHere, slot()) { draft = it }
+                Spacer(Modifier.size(16.dp))
             }
             androidx.compose.animation.AnimatedVisibility(starting) {
                 androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.padding(bottom = 10.dp)) {
@@ -270,28 +310,7 @@ fun NewSessionScreen(
                     .padding(bottom = 8.dp)
                     .widthIn(max = 768.dp)
                     .onGloballyPositioned { composerBounds = it.boundsInRoot() },
-            ) {
-                ProjectChip(draft, projects, onPick = { draft = it }, onNewProject = { newProject = true }, onNewCloudProject = if (model.cloudOffered) ({ cloudProject = true }) else null)
-                HostChip(draft, project, projects, hosts, runsOnCloud, cloudReach, cloud.credits) { draft = it }
-                if (runsOnCloud && project?.githubRepo != null) {
-                    CloudBranchChip(model, draft, project.githubRepo!!) { draft = it }
-                } else if (project != null && project.gitDetected) {
-                    BranchChip(model, draft, project.deviceId, project.path) { draft = it }
-                }
-                ModelChip(
-                    draft,
-                    choice,
-                    models,
-                    host = if (runsOnCloud) "Cloud" else project?.deviceName ?: hosts.firstOrNull { it.id == draft.hostId }?.name ?: "This computer",
-                    hostIcon = if (runsOnCloud) ZIcons.Cloud else ZIcons.Laptop,
-                    openAtStart = model.launch.companion == "model-picker",
-                ) { draft = it }
-                val efforts = choice?.model?.reasoningLevels.orEmpty()
-                if (efforts.isNotEmpty()) {
-                    val effort = draft.effort?.takeIf { it in efforts } ?: choice?.model?.defaultReasoning ?: efforts[efforts.size / 2]
-                    EffortChip(effort, efforts) { draft = draft.copy(effort = it) }
-                }
-            }
+            )
         }
     }
     if (cloudProject) {
@@ -323,23 +342,20 @@ fun NewSessionScreen(
 }
 
 @Composable
-private fun ProjectChip(
+private fun ProjectSetup(
     draft: sh.zeron.android.core.NewSessionDraft,
     projects: List<uniffi.zeron_core.ProjectView>,
     onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
     onNewProject: () -> Unit,
     onNewCloudProject: (() -> Unit)? = null,
+    slot: SetupSlot,
 ) {
     var open by remember { mutableStateOf(false) }
     val project = projects.firstOrNull { it.id == draft.projectId }
-    ContextChip(
-        project?.groupName ?: "No project",
-        leading = {
-            if (project != null) ProjectTile(project.groupName, project.colorIndex.toInt(), 18.dp)
-            else ZIcon(ZIcons.Home, null, Modifier.size(16.dp))
-        },
-        onClick = { open = true },
-    )
+    SetupRow(slot, "Project", project?.groupName ?: "No project", tile = {
+        if (project != null) ProjectTile(project.groupName, project.colorIndex.toInt(), 30.dp)
+        else ZIcon(ZIcons.Home, null, Modifier.size(24.dp))
+    }, onClick = { open = true })
     if (open) ProjectSheet(draft, projects, onDismiss = { open = false }, onNewProject = {
         open = false
         onNewProject()
@@ -520,52 +536,98 @@ private fun ProjectRow(
     ) { Text(title, style = MaterialTheme.typography.titleMedium) }
 }
 
+/** Runs on: the device (or Cloud) the session will run on, picked in the Run on sheet. */
 @Composable
-private fun HostChip(
+private fun RunOnRow(
     draft: sh.zeron.android.core.NewSessionDraft,
     project: uniffi.zeron_core.ProjectView?,
     projects: List<uniffi.zeron_core.ProjectView>,
     hosts: List<uniffi.zeron_core.DeviceView>,
-    onCloud: Boolean = false,
-    cloudOffered: Boolean = false,
-    credits: Double? = null,
+    workspace: uniffi.zeron_core.WorkspaceSnapshot?,
+    onCloud: Boolean,
+    cloudOffered: Boolean,
+    credits: Double?,
+    slot: SetupSlot,
     onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val checkouts = remember(project, projects) {
-        if (project == null) emptyList()
-        else projects.filter { it.groupKey == project.groupKey && !it.isCloud }.sortedWith(compareBy({ (it.deviceName ?: "").lowercase() }, { it.path }))
-    }
-    val title = when {
+    val running = remember(workspace) { runningByDevice(workspace?.let(::frontRows).orEmpty()) }
+    val host = if (project != null) hosts.firstOrNull { it.id == project.deviceId } else hosts.firstOrNull { it.id == draft.hostId }
+    val name = when {
         onCloud -> "Cloud"
-        project != null -> project.deviceName ?: "Host"
-        else -> hosts.firstOrNull { it.id == draft.hostId }?.name ?: "Choose host"
+        project != null -> project.deviceName ?: host?.name ?: "Device"
+        else -> host?.name ?: "Choose a device"
     }
-    ContextChip(title, leading = { ZIcon(if (onCloud) ZIcons.Cloud else ZIcons.Laptop, null, Modifier.size(16.dp)) }, onClick = { open = true }) {
-        val choices = if (checkouts.isNotEmpty()) {
-            checkouts.map { p ->
-                val shared = checkouts.count { it.deviceId == p.deviceId } > 1
-                MenuChoice(p.deviceName ?: "Host", p.id == draft.projectId && !onCloud, if (shared) p.path else if (p.deviceOnline) "Online" else "Offline") {
-                    onPick(draft.copy(projectId = p.id, hostId = null, branch = if (p.id == draft.projectId && !onCloud) draft.branch else null, cloud = false))
-                }
-            }
-        } else {
-            hosts.map { h -> MenuChoice(h.name, h.id == draft.hostId, if (h.online) "Online" else "Offline") { onPick(draft.copy(hostId = h.id)) } }
+    val online = when {
+        onCloud -> true
+        project != null -> project.deviceOnline
+        else -> host?.let { it.online || it.isSelf } == true
+    }
+    SetupRow(
+        slot,
+        "Runs on",
+        name,
+        tile = { ZIcon(if (onCloud) ZIcons.Cloud else host?.let(::deviceIcon) ?: ZIcons.Laptop, null, Modifier.size(24.dp)) },
+        onClick = { open = true },
+        detail = if (onCloud) credits?.let { c -> { Text(" · ${sh.zeron.android.core.CloudStore.credits(c)} credits", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+            else if (host != null || project != null) ({ DeviceStatusDetail(online, running[host?.id ?: project?.deviceId] ?: 0) }) else null,
+    )
+    if (open) {
+        val (has, others) = runOnSections(project, projects, hosts, running, draft.projectId, draft.hostId, onCloud)
+        val cloud = if (cloudOffered && project != null) RunOnChoice(
+            "cloud", "Cloud",
+            listOfNotNull(project.githubRepo?.let { "Clones $it" }, credits?.let { "${sh.zeron.android.core.CloudStore.credits(it)} credits left" }).joinToString(" · ").ifEmpty { "Its own machine" },
+            ZIcons.Cloud, online = true, selected = onCloud, enabled = true,
+        ) {
+            onPick(draft.copy(cloud = true, branch = null, worktree = false))
+            open = false
+        } else null
+        RunOnSheet(project, has, others, cloud, onPick = { d ->
+            onPick(
+                if (d.projectId != null) draft.copy(projectId = d.projectId, hostId = null, branch = if (d.projectId == draft.projectId && !onCloud) draft.branch else null, cloud = false)
+                else draft.copy(hostId = d.deviceId, cloud = false),
+            )
+            open = false
+        }, onDismiss = { open = false })
+    }
+}
+
+/** Access: when the agent asks first, and whether it plans before acting. */
+@Composable
+private fun AccessRow(
+    draft: sh.zeron.android.core.NewSessionDraft,
+    harness: uniffi.zeron_core.HarnessInfo?,
+    slot: SetupSlot,
+    onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val modes = harness?.accessModes.orEmpty()
+    val shown = honoredAccess(draft.access ?: DEFAULT_ACCESS, modes)
+    Box {
+        SetupRow(
+            slot,
+            "Access",
+            if (draft.plan) "Plan first, then ${accessTitle(shown).replaceFirstChar { it.lowercase() }}" else accessTitle(shown),
+            tile = { ZIcon(ZIcons.Shield, null, Modifier.size(24.dp)) },
+            onClick = { open = true },
+        )
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            ChoiceMenu(open, { open = false }, listOfNotNull(
+                if (modes.size > 1) MenuSection("Access", modes.map { m -> MenuChoice(accessLabel(m), m == shown, accessDetail(m)) { onPick(draft.copy(access = m)) } }) else null,
+                if (harness?.supportsPlan == true) MenuSection("Before it acts", listOf(
+                    MenuChoice("Plan first", draft.plan, "Writes a plan and waits for your go-ahead.") { onPick(draft.copy(plan = !draft.plan)) },
+                )) else null,
+            ))
         }
-        val cloudChoice = if (cloudOffered) listOf(
-            MenuChoice("Cloud", onCloud, credits?.let { "${sh.zeron.android.core.CloudStore.credits(it)} credits left" } ?: "Its own machine", leading = { ZIcon(ZIcons.Cloud, null, Modifier.size(20.dp)) }) {
-                onPick(draft.copy(cloud = true, branch = null, worktree = false))
-            },
-        ) else emptyList()
-        ChoiceMenu(open, { open = false }, listOf(MenuSection("Run on", choices), MenuSection(null, cloudChoice)))
     }
 }
 
 @Composable
-private fun CloudBranchChip(
+private fun CloudBranchSetup(
     model: AppModel,
     draft: sh.zeron.android.core.NewSessionDraft,
     repo: String,
+    slot: SetupSlot,
     onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -574,9 +636,11 @@ private fun CloudBranchChip(
     LaunchedEffect(open, repo) {
         if (open && branches == null) branches = runCatching { client?.githubBranches(repo) }.getOrNull().orEmpty()
     }
-    ContextChip(
-        draft.branch?.let { "From $it" } ?: "Default branch",
-        leading = { ZIcon(ZIcons.Branch, null, Modifier.size(16.dp)) },
+    MenuSetupRow(
+        slot,
+        caption = "Branch",
+        label = draft.branch?.let { "From $it" } ?: "Default branch",
+        icon = ZIcons.Branch,
         onClick = { open = true },
     ) {
         ChoiceMenu(open, { open = false }, listOf(
@@ -587,11 +651,12 @@ private fun CloudBranchChip(
 }
 
 @Composable
-private fun BranchChip(
+private fun BranchSetup(
     model: AppModel,
     draft: sh.zeron.android.core.NewSessionDraft,
     deviceId: String,
     repoPath: String,
+    slot: SetupSlot,
     onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -603,9 +668,14 @@ private fun BranchChip(
                 .sortedByDescending { it.current }.map { it.name }
         }
     }
-    ContextChip(
-        if (draft.worktree) "New worktree" else draft.branch ?: "Current branch",
-        leading = { ZIcon(ZIcons.Branch, null, Modifier.size(16.dp)) },
+    MenuSetupRow(
+        slot,
+        caption = "Branch",
+        label = when {
+            draft.worktree -> "New worktree from ${draft.branch ?: refs?.firstOrNull() ?: "the current branch"}"
+            else -> draft.branch ?: "Current branch"
+        },
+        icon = ZIcons.Branch,
         onClick = { open = true },
     ) {
         val branches = refs.orEmpty()
@@ -621,13 +691,15 @@ private fun BranchChip(
 }
 
 @Composable
-private fun ModelChip(
+private fun ModelSetup(
     draft: sh.zeron.android.core.NewSessionDraft,
     choice: ModelChoice?,
     models: List<ModelChoice>,
     host: String,
     @androidx.annotation.DrawableRes hostIcon: Int,
     openAtStart: Boolean = false,
+    slot: SetupSlot,
+    badge: (@Composable () -> Unit)? = null,
     onPick: (sh.zeron.android.core.NewSessionDraft) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -639,7 +711,8 @@ private fun ModelChip(
     }
     val title = choice?.model?.label ?: draft.model?.let { modelLabel(draft.harness, it) }
         ?: fallbackModels(draft.harness).firstOrNull()?.label ?: harnessLabel(draft.harness)
-    ContextChip(title, leading = { HarnessMark(draft.harness, 14.dp) }, onClick = { open = true })
+    val agent = choice?.harnessLabel ?: harnessLabel(draft.harness)
+    SetupRow(slot, "Agent and model", if (agent == title) title else "$agent · $title", tile = { HarnessMark(draft.harness, 26.dp) }, onClick = { open = true }, badge = badge)
     if (open) {
         val order = (listOf(draft.harness) + models.map { it.harness }).distinct()
         val tabs = order.mapNotNull { h ->
@@ -662,12 +735,38 @@ private fun ModelChip(
     }
 }
 
+/** The model row's effort label, with its own menu. */
 @Composable
-private fun EffortChip(effort: String, efforts: List<String>, onPick: (String) -> Unit) {
+private fun EffortBadge(effort: String, efforts: List<String>, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    ContextChip(reasoningLabel(effort), leading = { ZIcon(ZIcons.Effort, null, Modifier.size(16.dp)) }, onClick = { open = true }) {
+    Box {
+        androidx.compose.material3.Surface(
+            onClick = { open = true },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+            color = chipContainer(),
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            Text(reasoningLabel(effort), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+        }
         ChoiceMenu(open, { open = false }, listOf(MenuSection("Reasoning effort", efforts.map { e ->
             MenuChoice(reasoningLabel(e), e == effort) { onPick(e) }
         })))
     }
 }
+
+/** A setup row whose picker is a menu, anchored at the row's end. */
+@Composable
+private fun MenuSetupRow(
+    slot: SetupSlot,
+    caption: String,
+    label: String,
+    @androidx.annotation.DrawableRes icon: Int,
+    onClick: () -> Unit,
+    menu: @Composable () -> Unit,
+) {
+    Box {
+        SetupRow(slot, caption, label, tile = { ZIcon(icon, null, Modifier.size(24.dp)) }, onClick = onClick)
+        Box(Modifier.align(Alignment.BottomEnd)) { menu() }
+    }
+}
+
