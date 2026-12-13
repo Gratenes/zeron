@@ -211,6 +211,7 @@ fun CompanionsSheet(
     val sheet = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Box {
         CompanionsContent(
             model, chatId, title, initialSection,
             dismissThen = { run ->
@@ -223,6 +224,9 @@ fun CompanionsSheet(
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = onOpenTerminal,
         )
+        // Archive's Undo shows here: the page's snackbar would sit under the sheet.
+        SheetToasts(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
+        }
     }
 }
 

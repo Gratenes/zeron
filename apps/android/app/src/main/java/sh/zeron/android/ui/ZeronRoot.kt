@@ -212,6 +212,8 @@ private fun MainNav(model: AppModel) {
         )
     }
 
+    val toastHosts = remember { ToastHosts() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalToastHosts provides toastHosts) {
     Box(
         Modifier.fillMaxSize().onPreviewKeyEvent { e ->
             if (e.type != KeyEventType.KeyDown || !(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
@@ -416,7 +418,8 @@ private fun MainNav(model: AppModel) {
             open(id)
         })
     }
-    Toasts(model, nav)
+    Toasts(model, nav, toastHosts)
+    }
     }
     }
 }
@@ -514,12 +517,36 @@ private fun SettingsDialog(model: AppModel, start: String, onDismiss: () -> Unit
     }
 }
 
+/**
+ * Where toasts show. A bottom sheet is its own window over the page, so a snackbar drawn by the page
+ * sits under the sheet's scrim; a sheet that can raise toasts adds its own host ([SheetToasts]).
+ */
+class ToastHosts {
+    internal val sheets = androidx.compose.runtime.mutableStateListOf<SnackbarHostState>()
+}
+
+val LocalToastHosts = androidx.compose.runtime.staticCompositionLocalOf<ToastHosts?> { null }
+
+/** Shows toasts inside a bottom sheet while it is open (see [ToastHosts]). */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, nav: NavHostController) {
+fun SheetToasts(modifier: Modifier = Modifier) {
+    val hosts = LocalToastHosts.current ?: return
     val host = remember { SnackbarHostState() }
+    androidx.compose.runtime.DisposableEffect(hosts) {
+        hosts.sheets.add(host)
+        onDispose { hosts.sheets.remove(host) }
+    }
+    SnackbarHost(host, modifier)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, nav: NavHostController, hosts: ToastHosts) {
+    val page = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         model.toasts.collect { toast ->
-            host.currentSnackbarData?.dismiss()
+            page.currentSnackbarData?.dismiss()
+            hosts.sheets.forEach { it.currentSnackbarData?.dismiss() }
+            val host = hosts.sheets.lastOrNull() ?: page
             launch {
                 val result = host.showSnackbar(toast.message, actionLabel = toast.action, withDismissAction = toast.action != null, duration = SnackbarDuration.Long)
                 if (result == SnackbarResult.ActionPerformed) toast.run?.invoke()
@@ -534,7 +561,7 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
         Routes.WELCOME -> 120.dp
         else -> 16.dp
     }
-    SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
+    SnackbarHost(page, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
