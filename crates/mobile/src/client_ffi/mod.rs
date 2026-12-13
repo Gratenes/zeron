@@ -214,15 +214,10 @@ impl CoreClient {
     }
 
     pub fn set_session_config(&self, chat_id: String, config: ChatConfig) -> CoreResult<()> {
-        let (access, plan) = (config.access, config.plan);
+        let (access_sent, plan_sent) = (config.access.is_some(), config.plan.is_some());
         let mut config: zc::ChatConfig = config.try_into()?;
         if let Some(current) = self.client.session_config(&chat_id) {
-            if access.is_none() {
-                config.access = current.access;
-            }
-            if plan.is_none() {
-                config.plan = current.plan;
-            }
+            types::keep_what_the_phone_cannot_edit(&mut config, &current, access_sent, plan_sent);
         }
         Ok(self.client.set_session_config(&chat_id, &config)?)
     }

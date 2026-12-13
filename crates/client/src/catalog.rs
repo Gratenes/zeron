@@ -134,6 +134,15 @@ const FULL_LADDER: &[&str] = &[
     "ultrathink",
 ];
 const CLAUDE_XHIGH: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultrathink"];
+const CODEX_PERSISTENT: &[&str] = &[
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
 const CODEX_ULTRA: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 const CODEX_MAX: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const CODEX_XHIGH: &[&str] = &["low", "medium", "high", "xhigh"];
@@ -282,6 +291,13 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 "GPT-6.1-Sol",
                 "Latest workhorse model for coding and everyday work.",
                 CODEX_ULTRA,
+                service_tier(),
+            ),
+            model(
+                "gpt-6.3-astra",
+                "GPT-6.3-Astra",
+                "Our most capable model for complex coding and professional work.",
+                CODEX_PERSISTENT,
                 service_tier(),
             ),
             model(
@@ -705,5 +721,16 @@ mod tests {
             "gpt-6.1-sol"
         );
         assert!(cache.models("dev/mac", "grok").is_none());
+    }
+
+    #[test]
+    fn codex_fallback_knows_astra_and_its_persistent_level() {
+        assert_eq!(model_label("codex", "gpt-6.3-astra"), "GPT-6.3-Astra");
+        let astra = fallback_models("codex")
+            .into_iter()
+            .find(|m| m.id == "gpt-6.3-astra")
+            .unwrap();
+        assert!(astra.reasoning_levels.iter().any(|l| l == "persistent"));
+        assert_eq!(reasoning_label("persistent"), "Persistent");
     }
 }
