@@ -47,8 +47,13 @@ const MAX_LABEL_LENGTH = 200;
 const MAX_AUTHORIZED_DEVICES = 32;
 const MAX_HEADERS = 32;
 const MAX_HEADER_VALUE_LENGTH = 8192;
-const MAX_SCOPES = 64;
+// Cloudflare's MCP sign-in alone advertises 405 scopes, and a consent that
+// grants many of them comes back with all of them in `scope`. 64 refused
+// those saves after the sign-in had already succeeded.
+export const MAX_SCOPES = 1024;
 const MAX_SCOPE_LENGTH = 128;
+const SCOPES_MESSAGE = (what: string) =>
+  `${what} must be a list of scope strings (or one space-separated string): at most ${MAX_SCOPES}, each 1-${MAX_SCOPE_LENGTH} characters`;
 const MAX_TOKEN_LENGTH = 16384;
 const MAX_CLIENT_ID_LENGTH = 512;
 const MAX_CLIENT_SECRET_LENGTH = 4096;
@@ -143,7 +148,10 @@ const parseAuthorizedDevices = (value: unknown): string[] | undefined => {
   return out;
 };
 
-const parseScopes = (value: unknown): string[] | undefined => {
+/** A list of scopes, or one space-delimited string of them (RFC 6749's
+ * `scope`), deduplicated; `undefined` when malformed or over the limits. */
+const parseScopes = (raw: unknown): string[] | undefined => {
+  const value = typeof raw === "string" ? raw.split(/\s+/).filter(Boolean) : raw;
   if (!Array.isArray(value) || value.length > MAX_SCOPES) return undefined;
   const out: string[] = [];
   const seen = new Set<string>();
@@ -263,7 +271,7 @@ const validateMaterial = (
   let scopes: string[] | undefined;
   if (raw.scopes !== undefined) {
     scopes = parseScopes(raw.scopes);
-    if (!scopes) return fail("bad_request", "oauth scopes must be a list of scope strings");
+    if (!scopes) return fail("bad_request", SCOPES_MESSAGE("oauth scopes"));
   }
   let resource: string | undefined;
   if (raw.resource !== undefined) {
@@ -451,7 +459,7 @@ export class VaultConnections extends DurableObject<Env> {
       let requestScopes: string[] = [];
       if (request.scopes !== undefined) {
         const parsedScopes = parseScopes(request.scopes);
-        if (!parsedScopes) return fail("bad_request", "scopes must be a list of scope strings");
+        if (!parsedScopes) return fail("bad_request", SCOPES_MESSAGE("scopes"));
         requestScopes = parsedScopes;
       }
 

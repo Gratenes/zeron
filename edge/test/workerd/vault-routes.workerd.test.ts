@@ -131,6 +131,44 @@ describe("/vault routes → the real vault over the VAULT binding", () => {
     }
   });
 
+  it("saves a sign-in that granted hundreds of scopes, as a list or one space-separated string", async () => {
+    // Cloudflare's MCP sign-in advertises 405 scopes; a broad consent comes
+    // back with all of them. The vault's old 64-scope cap refused this save
+    // ("scopes must be a list of scope strings") after the sign-in succeeded.
+    const granted = Array.from({ length: 405 }, (_, i) => `account.zone-${i}:read`);
+    const material = (scopes: unknown) => ({
+      kind: "oauth",
+      accessToken: "at-cf",
+      refreshToken: "rt-cf",
+      expiresAt: Date.now() + 3_600_000,
+      tokenEndpoint: "https://mcp.cloudflare.com/token",
+      clientId: "client-cf",
+      scopes
+    });
+    const cf = `/vault/${ORG}/connections/${encodeURIComponent("mcp:cloudflare")}`;
+    const body = (scopes: unknown) => ({
+      ...addBody("oauth", material(scopes)),
+      name: "cloudflare",
+      url: "https://mcp.cloudflare.com/mcp",
+      scopes
+    });
+    const { bearer, grant } = await laptop(newUser());
+
+    const asList = await call("PUT", cf, bearer, body(granted));
+    expect(asList.status).toBe(200);
+    expect(((await asList.json()) as { scopes: string[] }).scopes).toEqual(granted);
+    expect((await grant("mcp:cloudflare")).status).toBe(200);
+
+    const asString = await call("PUT", cf, bearer, body(`${granted.join(" ")}  ${granted[0]}`));
+    expect(asString.status).toBe(200);
+    expect(((await asString.json()) as { scopes: string[] }).scopes).toEqual(granted);
+
+    const tooMany = await call("PUT", cf, bearer, body(Array.from({ length: 1025 }, (_, i) => `s${i}`)));
+    expect(tooMany.status).toBe(400);
+    expect(((await tooMany.json()) as { message: string }).message).toContain("at most 1024");
+    expect((await call("PUT", cf, bearer, body(7))).status).toBe(400);
+  });
+
   it("scopes connections to the caller: another user in the org sees none of them", async () => {
     const owner = await laptop(newUser());
     expect((await call("PUT", TRIPO_PATH, owner.bearer, addBody("none"))).status).toBe(200);

@@ -31,7 +31,9 @@ import { json, readJsonBody } from "./http";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const MAX_BODY_BYTES = 64 * 1024;
+// Room for an MCP connection carrying the vault's full 1024 scopes twice
+// (the request's and the OAuth material's) besides its tokens.
+const MAX_BODY_BYTES = 512 * 1024;
 const MAX_AUTHORIZED_DEVICES = 64;
 const MAX_CONNECTION_BATCH = 100;
 
@@ -400,10 +402,15 @@ export const handleVaultRoute = async (
         }
         let scopes: string[] | undefined;
         if (b.scopes !== undefined) {
-          if (!Array.isArray(b.scopes) || !b.scopes.every((s) => typeof s === "string")) {
-            return bad("scopes must be a list of strings.");
+          // A list, or one space-delimited string (RFC 6749's `scope`); the
+          // vault checks the limits.
+          if (typeof b.scopes === "string") {
+            scopes = b.scopes.split(/\s+/).filter(Boolean);
+          } else if (Array.isArray(b.scopes) && b.scopes.every((s) => typeof s === "string")) {
+            scopes = b.scopes as string[];
+          } else {
+            return bad("scopes must be a list of strings or one space-separated string.");
           }
-          scopes = b.scopes as string[];
         }
         const req: PutConnectionRequest = {
           name: b.name,
