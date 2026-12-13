@@ -265,7 +265,7 @@ pub fn stage(captured: Captured, dir: &std::path::Path) -> Result<Staged, Captur
     })
 }
 
-fn appshot_dir() -> PathBuf {
+pub(crate) fn appshot_dir() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-appshots")
 }
 
