@@ -1195,7 +1195,7 @@ impl ClaudeHarness {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut notice = None;
-        let normalizer = match request.resume.clone() {
+        let mut normalizer = match request.resume.clone() {
             Some(session_id) => {
                 let (normalizer, transcript) =
                     Normalizer::for_resume(&config_root(&request.env), &session_id).await;
@@ -1212,6 +1212,18 @@ impl ClaudeHarness {
             }
             None => Normalizer::new(),
         };
+        // A run on a saved account's own credential store: the MCP servers
+        // logged in only in the person's own store are said if they need auth.
+        if let Some(store) = request
+            .env
+            .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+        {
+            normalizer.set_mcp_store_gaps(normalize::mcp_store_gaps(
+                &config_root(&request.env),
+                std::path::Path::new(store),
+            ));
+        }
         let warmed = warm.is_some();
         let Runtime {
             child,

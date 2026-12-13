@@ -57,6 +57,14 @@ pub(crate) struct CommandLifecycleFrame {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct McpServerState {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct SystemFrame {
     #[serde(default)]
     pub subtype: String,
@@ -98,6 +106,10 @@ pub(crate) struct SystemFrame {
     pub compact_metadata: Option<Value>,
     #[serde(default, rename = "permissionMode")]
     pub permission_mode: Option<String>,
+    /// `init`: each configured MCP server and how it connected
+    /// (`connected`, `failed`, `needs-auth`, `pending`).
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerState>,
 }
 
 #[derive(Debug, Default, Deserialize)]

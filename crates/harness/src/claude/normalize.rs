@@ -535,9 +535,79 @@ pub(crate) struct Normalizer {
     pending_limit: Option<String>,
     limit_shown: bool,
     retry_noticed: bool,
+    /// MCP servers logged in in the person's own Claude credential store but
+    /// not in the one this run uses (a saved account's): one that reports
+    /// `needs-auth` at init is said in the chat (see [`mcp_store_gaps`]).
+    mcp_store_gaps: std::collections::BTreeSet<String>,
+}
+
+/// What a chat is told when MCP servers the person logged in for their own
+/// Claude login have no login in the credential store this run uses (a saved
+/// account's own folder): their tools are missing here. Worded so it never
+/// reads as the Claude login itself being refused (`provider_problem`).
+pub(crate) fn mcp_store_gap_message(servers: &[String]) -> String {
+    let named = servers
+        .iter()
+        .map(|s| format!("`{s}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (noun, verb) = if servers.len() == 1 { ("server", "has") } else { ("servers", "have") };
+    format!(
+        "MCP {noun} {named} {verb} no login for the Claude account this chat runs on, so its \
+         tools are missing here. Each saved account keeps its own MCP logins. Add it in Zeron \
+         (Settings → MCP servers) to share one login across every account."
+    )
+}
+
+/// The MCP servers logged in (holding a refresh token) in the person's own
+/// Claude credential store (`config_root/.credentials.json`) but not in
+/// `store_dir`'s, by server name. Names only: no token is read out.
+pub(crate) fn mcp_store_gaps(
+    config_root: &std::path::Path,
+    store_dir: &std::path::Path,
+) -> std::collections::BTreeSet<String> {
+    fn logged_in(file: &std::path::Path) -> std::collections::BTreeSet<String> {
+        let Some(creds) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        else {
+            return Default::default();
+        };
+        creds
+            .get("mcpOAuth")
+            .and_then(|m| m.as_object())
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| {
+                entry
+                    .get("refreshToken")
+                    .and_then(|t| t.as_str())
+                    .is_some_and(|t| !t.is_empty())
+            })
+            .filter_map(|(key, entry)| {
+                entry
+                    .get("serverName")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_owned)
+                    .or_else(|| key.split('|').next().map(str::to_owned))
+            })
+            .collect()
+    }
+    let own = config_root.join(".credentials.json");
+    let store = store_dir.join(".credentials.json");
+    if own == store {
+        return Default::default();
+    }
+    let have = logged_in(&store);
+    logged_in(&own).into_iter().filter(|name| !have.contains(name)).collect()
 }
 
 impl Normalizer {
+    /// See [`mcp_store_gaps`].
+    pub(crate) fn set_mcp_store_gaps(&mut self, gaps: std::collections::BTreeSet<String>) {
+        self.mcp_store_gaps = gaps;
+    }
+
     pub fn new() -> Self {
         Self {
             saw_init: false,
@@ -556,6 +626,7 @@ impl Normalizer {
             pending_limit: None,
             limit_shown: false,
             retry_noticed: false,
+            mcp_store_gaps: Default::default(),
         }
     }
 
@@ -990,14 +1061,27 @@ impl Normalizer {
                 }
                 self.saw_init = true;
                 self.session_id = Some(f.session_id.clone());
-                vec![AgentEvent::SessionStarted {
+                let unlogged: Vec<String> = f
+                    .mcp_servers
+                    .iter()
+                    .filter(|s| s.status == "needs-auth" && self.mcp_store_gaps.contains(&s.name))
+                    .map(|s| s.name.clone())
+                    .collect();
+                let mut out = vec![AgentEvent::SessionStarted {
                     harness: HarnessId::ClaudeCode,
                     model: f.model,
                     tools: f.tools,
                     cwd: f.cwd,
                     session_id: f.session_id,
                     assistant_message_id: self.assistant_message_id.clone(),
-                }]
+                }];
+                // Said, not the turn's error: the turn goes on without them.
+                if !unlogged.is_empty() {
+                    out.push(AgentEvent::Error {
+                        message: mcp_store_gap_message(&unlogged),
+                    });
+                }
+                out
             }
 
             Frame::StreamEvent(f) => {
@@ -2777,6 +2861,77 @@ mod tests {
             Some(AgentEvent::Done { status, error, .. }) => (*status, error.clone()),
             other => panic!("no done: {other:?}"),
         }
+    }
+
+    /// The Fortnite chat (fca314b3): `tripo`, a user-scope OAuth MCP server,
+    /// was logged in in ~/.claude only; chats on saved accounts read their own
+    /// store, found no login, and the tools were silently missing.
+    #[test]
+    fn an_mcp_server_logged_in_only_elsewhere_is_said_when_it_needs_auth() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[],"cwd":".","mcp_servers":[{"name":"tripo","status":"needs-auth"},{"name":"claude.ai Gmail","status":"needs-auth"},{"name":"zeron","status":"connected"},{"name":"github","status":"connected"}]}"#;
+        let mut norm = Normalizer::new();
+        norm.set_mcp_store_gaps(["tripo".to_string(), "github".to_string()].into());
+        let events = norm.normalize(crate::claude::wire::parse_frame(init).unwrap(), false);
+        assert!(matches!(events[0], AgentEvent::SessionStarted { .. }));
+        let notes: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        // Only the one logged in elsewhere and needing auth: not a connector
+        // the person never set up, not one that connected.
+        assert!(notes[0].contains("`tripo`") && !notes[0].contains("Gmail") && !notes[0].contains("github"));
+        // Never read as the Claude login itself being refused or limited.
+        assert_eq!(zeron_proto::run_errors::provider_problem(notes[0]), None, "{}", notes[0]);
+        // Not the turn's error: a later result ends the turn as it would.
+        let done = norm.normalize(
+            crate::claude::wire::parse_frame(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s"}"#).unwrap(),
+            false,
+        );
+        assert!(matches!(done.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })), "{done:?}");
+
+        // No gaps (the run is on the person's own store): nothing said.
+        let mut own = Normalizer::new();
+        let events = own.normalize(crate::claude::wire::parse_frame(init).unwrap(), false);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
+    }
+
+    #[test]
+    fn mcp_store_gaps_are_servers_logged_in_in_the_own_store_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("claude");
+        let store = tmp.path().join("store");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let entry = |name: &str, refresh: &str| {
+            serde_json::json!({ "serverName": name, "accessToken": "a", "refreshToken": refresh })
+        };
+        std::fs::write(
+            own.join(".credentials.json"),
+            serde_json::json!({ "claudeAiOauth": {}, "mcpOAuth": {
+                "tripo|10d7": entry("tripo", "rt1"),
+                "github|aa": entry("github", "rt2"),
+                "stub|bb": entry("stub", ""),
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            store.join(".credentials.json"),
+            serde_json::json!({ "claudeAiOauth": {}, "mcpOAuth": {
+                "github|cc": entry("github", "rt3"),
+                "tripo|10d7": { "serverName": "tripo", "accessToken": "" },
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let gaps = mcp_store_gaps(&own, &store);
+        assert_eq!(gaps, ["tripo".to_string()].into(), "a stub with no login counts as missing; a login of its own (another client) as present");
+        assert!(mcp_store_gaps(&own, &own).is_empty(), "the own store has no gap with itself");
+        assert_eq!(mcp_store_gaps(&own, &tmp.path().join("none")).len(), 2, "a store with no file lacks them all");
     }
 
     #[test]
