@@ -71,3 +71,10 @@ class SessionNoticesTest {
         assertNull(banner(connected = false))
     }
 }
+
+class ContextChipNoteTest {
+    @org.junit.Test fun says_how_full_and_warns_near_the_end() {
+        org.junit.Assert.assertEquals("40% of this session's context window is in use.", contextChipNote(0.4f))
+        org.junit.Assert.assertTrue(contextChipNote(0.9f).startsWith("90% of this session's context window is in use. It's nearly full"))
+    }
+}
