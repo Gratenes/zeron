@@ -250,7 +250,8 @@ fun SettingsScreen(
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     devices.forEachIndexed { i, device ->
                         SegmentedListItem(
-                            onClick = {},
+                            // Its agents and their accounts.
+                            onClick = onOpenProviders,
                             shapes = segmentedShapes(i, devices.size),
                             colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                             leadingContent = {
@@ -286,12 +287,18 @@ fun SettingsScreen(
         section("About")
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val app = androidx.compose.runtime.remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
                 SegmentedListItem(
-                    onClick = {},
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString("Zeron for Android $app · core ${coreVersion()}"))
+                        model.toast("Version copied")
+                    },
                     shapes = segmentedShapes(0, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Info) },
-                    supportingContent = { Text("Zeron for Android · core ${coreVersion()}") },
+                    supportingContent = { Text("Zeron for Android $app · core ${coreVersion()} · tap to copy") },
                 ) { Text("Version") }
                 SegmentedListItem(
                     onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },

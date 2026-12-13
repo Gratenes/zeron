@@ -361,8 +361,16 @@ private fun SessionChips(
             )
         }
     } else {
-        row?.branch?.takeIf { it.isNotEmpty() }?.let {
-            ContextChip(it, leading = { ZIcon(ZIcons.Branch, null, Modifier.size(16.dp)) }, onClick = {})
+        row?.branch?.takeIf { it.isNotEmpty() }?.let { branch ->
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            ContextChip(branch, leading = { ZIcon(ZIcons.Branch, null, Modifier.size(16.dp)) }, onClick = { menu = "branch" }) {
+                GroupedActionMenu(
+                    menu == "branch",
+                    { menu = null },
+                    listOf(listOf(MenuAction("Copy branch name", ZIcons.Copy) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(branch)) })),
+                    header = "Branch $branch",
+                )
+            }
         }
     }
     val fraction = contextChipFraction(c.contextUsage, planUsageShown(accounts))
@@ -370,10 +378,16 @@ private fun SessionChips(
         ContextChip(
             "${(fraction * 100).toInt()}% context",
             leading = { ZIcon(if (fraction >= 0.85f) ZIcons.Warning else ZIcons.Context, null, Modifier.size(16.dp)) },
-            onClick = {},
+            onClick = { onError(contextChipNote(fraction)) },
             tint = if (fraction >= 0.85f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** What the context chip means, said when it is tapped. */
+internal fun contextChipNote(fraction: Float): String {
+    val used = "${(fraction * 100).toInt()}% of this session's context window is in use."
+    return if (fraction >= 0.85f) "$used It's nearly full: the agent will soon summarize older turns, or start a new session." else used
 }
 
 @Composable
