@@ -42,3 +42,17 @@ class SelectionStateTest {
         assertTrue(s.active)
     }
 }
+
+class CompanionTabsTest {
+    @Test fun sectionsStartAfterTitleAndTabs() {
+        val starts = companionSectionStarts(showTitle = true, agentRows = 3, sideChats = 2)
+        // title, tabs, Agents header, 3 agents, Side chats header, 2 chats, Terminals header
+        assertEquals(mapOf(CompanionSection.Agents to 2, CompanionSection.SideChats to 6, CompanionSection.Terminals to 9), starts)
+    }
+
+    @Test fun noAgentsNoAgentsTab() {
+        val starts = companionSectionStarts(showTitle = false, agentRows = 0, sideChats = 0)
+        // tabs, Side chats header, its empty note and two action rows, Terminals header
+        assertEquals(mapOf(CompanionSection.SideChats to 1, CompanionSection.Terminals to 5), starts)
+    }
+}

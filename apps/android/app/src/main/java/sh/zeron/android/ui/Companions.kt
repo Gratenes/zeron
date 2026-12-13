@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -230,7 +233,7 @@ fun CompanionsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun CompanionsContent(
     model: AppModel,
@@ -290,17 +293,20 @@ fun CompanionsContent(
         if (chat != null) dismissThen { onOpenSideChat(chat) } else if (a.docId != null) dismissThen { onOpenSubagent(a) }
     }
     val list = rememberLazyListState()
+    // Where each section's header sits: the title, then the tabs, then the sections in order.
+    val starts = companionSectionStarts(showTitle, segments.size, c.sideChats.size)
+    fun indexOf(section: CompanionSection) = starts[section] ?: starts.values.first()
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
-        val first = if (showTitle) 1 else 0
-        val sides = first + if (segments.isNotEmpty()) segments.size + 1 else 0
-        val index = when (section) {
-            CompanionSection.Agents -> first
-            CompanionSection.SideChats -> sides
-            CompanionSection.Terminals -> sides + 1 + if (c.sideChats.isEmpty()) 3 else c.sideChats.size
-        }
         delay(150)
-        list.animateScrollToItem(index.coerceAtLeast(0))
+        list.animateScrollToItem(indexOf(section))
+    }
+    // The tab of the section at the top of the list.
+    val current by remember(starts) {
+        derivedStateOf {
+            val top = list.firstVisibleItemIndex + 1
+            starts.entries.lastOrNull { it.value <= top }?.key ?: starts.keys.first()
+        }
     }
 
     run {
@@ -310,6 +316,16 @@ fun CompanionsContent(
                     Text(title, style = MaterialTheme.typography.headlineSmallEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     CompanionsSubtitle(c)
                 }
+            }
+            stickyHeader("tabs") {
+                CompanionTabs(
+                    listOfNotNull(
+                        if (agents.isNotEmpty()) CompanionSection.Agents to agents.size else null,
+                        CompanionSection.SideChats to c.sideChats.size,
+                        CompanionSection.Terminals to c.terminals.size,
+                    ),
+                    current,
+                ) { section -> scope.launch { list.animateScrollToItem(indexOf(section)) } }
             }
             if (segments.isNotEmpty()) {
                 header(CompanionSection.Agents)
@@ -360,6 +376,45 @@ fun CompanionsContent(
                         listOf(MenuAction("Close terminal", ZIcons.Close, destructive = true) { if (tab.isLive) closing = tab else model.terminals.close(tab) }),
                         Modifier.animateItem(),
                     ) { onMenu -> TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size, onMenu) { dismissThen { onOpenTerminal(tab) } } }
+                }
+            }
+        }
+    }
+}
+
+/** The list index of each section's header in [CompanionsContent]: Agents only when there are any. */
+internal fun companionSectionStarts(showTitle: Boolean, agentRows: Int, sideChats: Int): Map<CompanionSection, Int> {
+    val first = (if (showTitle) 1 else 0) + 1
+    val sides = first + if (agentRows > 0) agentRows + 1 else 0
+    return buildMap {
+        if (agentRows > 0) put(CompanionSection.Agents, first)
+        put(CompanionSection.SideChats, sides)
+        put(CompanionSection.Terminals, sides + 1 + if (sideChats == 0) 3 else sideChats)
+    }
+}
+
+/** Agents, Side chats and Terminals with their counts; a tap scrolls to that section. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CompanionTabs(tabs: List<Pair<CompanionSection, Int>>, current: CompanionSection, onPick: (CompanionSection) -> Unit) {
+    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(top = 12.dp, bottom = 4.dp)) {
+        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for ((section, count) in tabs) {
+                    val on = section == current
+                    Surface(
+                        onClick = { onPick(section) },
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                        contentColor = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        shadowElevation = if (on) 1.dp else 0.dp,
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(section.title, style = if (on) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelLarge, maxLines = 1)
+                            Spacer(Modifier.width(6.dp))
+                            Text("$count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
