@@ -461,7 +461,7 @@ id = "zgx-chat-windows"
 title = "zgx: chats in OS windows of their own, each with its tabs (Move to/Open in New Window, tab drag-out tear-off, drag back to merge, kept across launches), in Zeron v2 too"
 owner = "zgx multi-window: tabs + drag-out windows (834fb4c7)"
 branch = "zgx-tabs-windows"
-commits = []
+commits = ["4f945de53"]
 markers = [
   ["apps/zgx/src/main.rs", 'chat_windows::follow\(cx, &host, inspect\)'],
   ["apps/zgx/src/chat_windows.rs", 'on_menu_action'],
