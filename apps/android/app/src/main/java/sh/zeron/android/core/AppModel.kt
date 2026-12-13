@@ -222,6 +222,7 @@ class AppModel(private val app: Application) {
                     .putString("draft.model", value.model)
                     .putString("draft.effort", value.effort)
                     .putBoolean("draft.cloud", value.cloud)
+                    .putString("draft.access", value.access?.name)
                     .apply()
             }
         }
@@ -233,6 +234,7 @@ class AppModel(private val app: Application) {
         model = settings.getString("draft.model", null),
         effort = settings.getString("draft.effort", null),
         cloud = settings.getBoolean("draft.cloud", false),
+        access = settings.getString("draft.access", null)?.let { runCatching { uniffi.zeron_core.AccessMode.valueOf(it) }.getOrNull() },
     )
 
     var launch = LaunchOptions()
@@ -924,7 +926,7 @@ class AppModel(private val app: Application) {
     suspend fun createCloudSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.zeron_core.OutgoingAttachment>): String {
         val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
         val spaceId = draft.projectId ?: throw uniffi.zeron_core.CoreException.InvalidArgument("Choose a project")
-        val config = ChatConfig(draft.harness, draft.model, draft.effort, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
+        val config = ChatConfig(draft.harness, draft.model, draft.effort, emptyMap(), SandboxLevel.WORKSPACE_WRITE, draft.access, draft.plan)
         val key = "$spaceId|${draft.branch.orEmpty()}|${draft.harness}|${draft.model.orEmpty()}"
         val chatId = unsentCloudChat?.takeIf { it.first == key && client.sessionRow(it.second) != null }?.second
             ?: client.createCloudSession(spaceId, config, draft.branch, null).also { unsentCloudChat = key to it }
@@ -942,7 +944,7 @@ class AppModel(private val app: Application) {
             draft.hostId != null -> SessionTarget.Projectless(draft.hostId)
             else -> return null
         }
-        val config = ChatConfig(draft.harness, draft.model, draft.effort, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
+        val config = ChatConfig(draft.harness, draft.model, draft.effort, emptyMap(), SandboxLevel.WORKSPACE_WRITE, draft.access, draft.plan)
         return try {
             val chatId = client.createSession(NewSession(target, config, if (draft.worktree) null else draft.branch, null, null))
             val handle = client.openSession(chatId)
@@ -1012,6 +1014,9 @@ data class NewSessionDraft(
     val branch: String? = null,
     val worktree: Boolean = false,
     val cloud: Boolean = false,
+    /** Null: the engine's default (full access). */
+    val access: uniffi.zeron_core.AccessMode? = null,
+    val plan: Boolean = false,
 )
 
 /** Moved to project [id] as picking it on New session does: its own host and branch, Cloud if it only runs there. */

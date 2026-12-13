@@ -347,6 +347,24 @@ private fun SessionChips(
             })))
         }
     }
+    if (row != null && !row.isCloud) {
+        var info by remember(c.host.deviceId, harness) { mutableStateOf(HarnessCatalog.cached(c.host.deviceId)?.firstOrNull { it.id == harness }) }
+        LaunchedEffect(c.host.deviceId, harness) { info = HarnessCatalog.load(client, c.host.deviceId).firstOrNull { it.id == harness } }
+        var config by remember(c.chatId) { mutableStateOf(client.sessionConfig(c.chatId)) }
+        AccessChip(
+            config?.access ?: DEFAULT_ACCESS,
+            config?.plan == true,
+            info,
+            onAccess = { m ->
+                setConfig { it.copy(access = m) }
+                config = client.sessionConfig(c.chatId)
+            },
+            onPlan = { p ->
+                setConfig { it.copy(plan = p) }
+                config = client.sessionConfig(c.chatId)
+            },
+        )
+    }
     val pr = row?.pullRequest
     if (pr != null) {
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
