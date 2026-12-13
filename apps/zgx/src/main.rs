@@ -40,6 +40,7 @@ mod baked;
 mod self_log;
 mod carried_settings;
 mod chat;
+mod chat_windows;
 mod cloud;
 mod dev;
 mod dictation;
@@ -389,10 +390,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     application.window(options).run(move |cx| {
         match &screen {
             Screen::Intro => intro(cx, inspect),
-            Screen::Onboarding => open(cx, "app.luau", inspect),
+            Screen::Onboarding => _ = open(cx, "app.luau", inspect),
             Screen::Main => open_main(cx, inspect),
-            Screen::Gallery => open(cx, "gallery.luau", inspect),
-            Screen::Fixture(entry) => open(cx, entry, inspect),
+            Screen::Gallery => _ = open(cx, "gallery.luau", inspect),
+            Screen::Fixture(entry) => {
+                // (A fixture of the shell has its chats' windows too.)
+                let host = open(cx, entry, inspect);
+                chat_windows::follow(cx, &host, inspect);
+            }
         }
         if let Some(url) = &open_url {
             links::open(url);
@@ -494,7 +499,7 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
         setup_active: setup_active.clone(),
         windows: cx.windows.clone(),
         open_setup: Box::new(|windows| {
-            windows.open(onboarding_window(), move |cx| open(cx, "app.luau", false));
+            windows.open(onboarding_window(), move |cx| _ = open(cx, "app.luau", false));
         }),
     }));
     let closing = handoff.clone();
@@ -554,15 +559,16 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     serve(cx, host, "intro.luau", inspect);
 }
 
-fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
+fn open(cx: &mut WindowContext, entry: &str, inspect: bool) -> ScriptHost {
     let host = script_host(cx, entry);
     plugins::dev_plugins(&host);
     let chrome = plugins::host_bar::dev_toasts(cx);
     let floor = chrome.is_some().then(|| host.shared("toast_floor", 16.));
-    serve_with(cx, host, entry, inspect, chrome, menu_bar::Role::Bar);
+    serve_with(cx, host.clone(), entry, inspect, chrome, menu_bar::Role::Bar);
     if let Some(floor) = floor {
         plugins::host_bar::follow(floor);
     }
+    host
 }
 
 fn open_main(cx: &mut WindowContext, inspect: bool) {
@@ -579,6 +585,9 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     plugins::install(cx, &host, prepared.uses_live);
     // Closing it on Windows keeps Zeron in the notification area (src/tray.rs).
     tray::install(cx, &host);
+    // Chats in windows of their own (ui/screens/shell/windows.luau), and any
+    // window a plugin declares, open while their states say.
+    chat_windows::follow(cx, &host, inspect);
     // The host's own toasts over it (a template in preview, a switch you
     // didn't make, signing keys, safe mode at launch).
     let chrome = plugins::host_bar::view(cx, host.shared("zeron.locale", "en").signal());
@@ -742,7 +751,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             return;
         }
         WELCOME.store(false, std::sync::atomic::Ordering::Relaxed);
-        windows.open(onboarding_window(), move |cx| open(cx, "app.luau", false));
+        windows.open(onboarding_window(), move |cx| _ = open(cx, "app.luau", false));
         window.close();
     });
     host.action("open_url", |url| {

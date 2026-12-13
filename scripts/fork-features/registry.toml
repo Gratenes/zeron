@@ -457,6 +457,25 @@ markers = [
 rust = [["zeron-zgx", "zeron_v2_has_the_top_bar_tabs"]]
 
 [[feature]]
+id = "zgx-chat-windows"
+title = "zgx: chats in OS windows of their own, each with its tabs (Move to/Open in New Window, tab drag-out tear-off, drag back to merge, kept across launches), in Zeron v2 too"
+owner = "zgx multi-window: tabs + drag-out windows (834fb4c7)"
+branch = "zgx-tabs-windows"
+commits = []
+markers = [
+  ["apps/zgx/src/main.rs", 'chat_windows::follow\(cx, &host, inspect\)'],
+  ["apps/zgx/src/chat_windows.rs", 'on_menu_action'],
+  ["apps/zgx/ui/screens/shell/windows.luau", 'ui\.windows\(M\.list'],
+  ["apps/zgx/ui/screens/shell/windows.luau", 'on_drag_outside'],
+  ["apps/zgx/ui/screens/shell/session_tabs.luau", 'windows\.open\(chats'],
+  ["apps/zgx/ui/screens/shell/init.luau", '@app/screens/shell/windows'],
+  ["apps/zgx/ui/templates/zeron-v2/screens/shell/init.luau", '@app/screens/shell/windows'],
+  ["apps/zgx/src/split_tests.rs", 'zeron_v2_opens_a_chat_in_a_window_of_its_own'],
+]
+luau = ["Move to New Window", "a window's tab", "a window closed by the person"]
+rust = [["zeron-zgx", "zeron_v2_opens_a_chat_in_a_window_of_its_own"], ["zeron-zgx", "chat_windows"]]
+
+[[feature]]
 id = "phone-sms-queue-cancel"
 title = "phone_sms_queue: a `cancel` boolean next to `id`; failed or expired texts are not to be resent (crates part of android-mine c5baa43e7)"
 owner = "895d268e"

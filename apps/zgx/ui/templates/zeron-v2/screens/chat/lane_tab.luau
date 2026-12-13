@@ -91,7 +91,7 @@ function M.open_model(tab: any): boolean
 	return true
 end
 
-local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?): Node
+local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, whole: boolean?): Node
 	local draft = own_draft or ui.state(`chat_lane_draft_{chat}`, "")
 	local atoms = own_atoms or ui.state(`chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
 	local carried = ui.use_state({} :: { any })
@@ -483,7 +483,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return true
 		end,
 		focus = focus,
-		placeholder = locale.s("chat.lane_tab.placeholder"),
+		-- (A chat in a window of its own, `whole`, as a chat's page: shell/windows.)
+		placeholder = locale.s(if whole then "chat.composer.placeholder" else "chat.lane_tab.placeholder"),
 		running = running,
 		access = access,
 		access_auto = function(): boolean
@@ -890,7 +891,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					pb = Dock.page_pad(),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, find.Bar() },
 				},
-				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target, (tab.data or {}).window == true), id = `lane-composer-{slot}` },
 			}
 			for k, v in zone do
 				body[k] = v

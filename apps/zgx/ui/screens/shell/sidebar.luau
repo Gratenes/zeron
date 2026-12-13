@@ -1238,6 +1238,17 @@ local function menu_of(wanted: { string }): { any }?
 				end
 			end,
 		},
+		-- (A window of its own: shell/windows.)
+		one ~= nil and not side and {
+			label = locale.s("shell.sidebar.menu.open_in_new_window"),
+			icon = "arrow-up-right",
+			on_select = function()
+				local windows: any = boundary.load("@app/screens/shell/windows")
+				if windows and windows.open_chat then
+					windows.open_chat(ids[1])
+				end
+			end,
+		},
 		one ~= nil and {
 			label = locale.s("common.rename"),
 			icon = "pen",

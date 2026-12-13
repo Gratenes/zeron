@@ -28,6 +28,7 @@ for _, module in {
 	"@app/screens/chat",
 	"@app/screens/panel",
 	"@app/screens/files",
+	"@app/screens/shell/windows",
 } do
 	boundary.load(module)
 end
@@ -123,6 +124,12 @@ return function(): Node
 	-- Without one, the chat's own tab on the top bar (the last gone, a new
 	-- chat; the window closes from there).
 	runs["shell.close"] = function()
+		-- (A chat's own window in front, as macOS's menu bar runs ⌘W for any window:
+		-- its tab. shell/windows)
+		local windows: any = boundary.load("@app/screens/shell/windows")
+		if windows and windows.close_active_tab and windows.close_active_tab() then
+			return
+		end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.close_active_tab and (panel.close_active_tab :: any)() then
 			return
@@ -136,6 +143,10 @@ return function(): Node
 		ui.invoke("close")
 	end
 	local function step(by: number)
+		local windows: any = boundary.load("@app/screens/shell/windows")
+		if windows and windows.step_tab and windows.step_tab(by) then
+			return
+		end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.step_tab and (panel.step_tab :: any)(by) then
 			return

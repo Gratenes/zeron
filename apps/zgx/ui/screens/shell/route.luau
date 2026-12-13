@@ -293,10 +293,17 @@ M.projects = steady(function(): { Choice }
 end)
 
 M.opening = nil :: ((id: string) -> ())?
+-- A chat shown elsewhere: in a window of its own (shell/windows), which comes to the
+-- front instead. True if it did.
+M.elsewhere = nil :: ((id: string) -> boolean)?
 
 function M.open_session(id: string)
 	local r = at()
 	if r.name == "session" and r.params.id == id then
+		return
+	end
+	local elsewhere = M.elsewhere
+	if elsewhere and elsewhere(id) then
 		return
 	end
 	local opening = M.opening

@@ -2700,6 +2700,7 @@
       "copied": "{what} copied",
       "menu": {
         "open_in_new_tab": "Open in New Tab",
+        "open_in_new_window": "Open in New Window",
         "sections": "Sections",
         "new_section": "New section",
         "path": "Path",
@@ -3035,6 +3036,12 @@
     "tabs": {
       "keep": "Keep Tab Open",
       "reopen": "Reopen Closed Tab"
+    },
+    "windows": {
+      "move_to_new": "Move to New Window",
+      "move_to_main": "Move to Main Window",
+      "close_tab": "Close tab",
+      "untitled": "New chat"
     }
   },
   "onboarding": {

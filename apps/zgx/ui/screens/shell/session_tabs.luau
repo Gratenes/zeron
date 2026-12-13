@@ -13,6 +13,7 @@
 --   session_tabs.new_tab()      ⌘T: a new chat, in a tab of its own once made
 --   session_tabs.reopen_closed() ⌘⇧T
 --   session_tabs.close_showing() ⌘W
+--   session_tabs.move_out(key, opts?)  the tab to a window of its own (shell/windows)
 
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
@@ -24,6 +25,7 @@ local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
 local splits = require("@app/screens/shell/split")
+local boundary = require("@app/screens/shell/boundary")
 
 local M = {}
 
@@ -149,11 +151,17 @@ ui.effect(function()
 	end
 end)
 
-local function close(key: string)
+-- The tab `key` closed (`moved`: taken to a window of its own, its chats not
+-- remembered as closed). Showing, the one beside it shows instead, else a new chat.
+local function close(key: string, moved: boolean?)
 	local before = shown:peek()
 	local at = table.find(before, key)
 	local was_showing = splits.current_key() == key
-	splits.close_tabs({ key })
+	if moved then
+		splits.take_out(splits.panes(key))
+	else
+		splits.close_tabs({ key })
+	end
 	if was_showing then
 		-- The one beside it, else a new chat.
 		local after = shown:peek()
@@ -164,6 +172,33 @@ local function close(key: string)
 			route.new_chat()
 		end
 	end
+end
+
+-- The tab `key` to a window of its own (shell/windows), its chats with it: the
+-- one beside it shows here. `opts` as `windows.open`'s (`under_pointer`), or
+-- `opts.into`: a chat window's key, its tabs taking them (`before` one of its tabs).
+function M.move_out(key: string, opts: any?): boolean
+	local windows: any = boundary.load("@app/screens/shell/windows")
+	local chats = splits.panes(key)
+	if not windows or #chats == 0 then
+		return false
+	end
+	local front = face(key)
+	close(key, true)
+	if opts and opts.into then
+		windows.adopt(chats, opts.into, front, opts.before)
+	else
+		windows.open(chats, front, opts)
+	end
+	return true
+end
+
+-- A chat window's tab dragged onto the strip (shell/windows `window_tab`).
+local function from_window(payload: any): string?
+	if type(payload) ~= "table" or type(payload.window_tab) ~= "string" then
+		return nil
+	end
+	return payload.window_tab
 end
 
 -- Whether there are tabs to show.
@@ -372,6 +407,10 @@ local Tab = ui.component(function(props: { chat: string, strip: any, join: boole
 				end })
 			end
 			for _, e in {
+				{ label = ui.t("shell.windows.move_to_new"):get(), icon = "arrow-up-right", on_select = function()
+					M.move_out(id)
+				end },
+				{ separator = true },
 				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
 					close(id)
 				end },
@@ -453,6 +492,17 @@ local Tab = ui.component(function(props: { chat: string, strip: any, join: boole
 			on_drag_end = function(payload: any, accepted: boolean)
 				splits.dragging:set(false)
 				strip.ended(payload, accepted)
+			end,
+			-- Released outside every window: torn off, a window of its own with the tab
+			-- under the pointer where it was held (shell/windows).
+			on_drag_outside = function(_payload: any, e: any)
+				splits.dragging:set(false)
+				local windows: any = boundary.load("@app/screens/shell/windows")
+				local x, y = 0, 0
+				if windows and windows.tab_origin then
+					x, y = windows.tab_origin()
+				end
+				M.move_out(id, { under_pointer = { (e.grab_x or 0) + x, (e.grab_y or 0) + y } })
 			end,
 			drag_preview = function(): Node
 				return strip.preview(id)
@@ -539,6 +589,29 @@ local Tab = ui.component(function(props: { chat: string, strip: any, join: boole
 		},
 	}
 end)
+
+-- The strip takes a chat window's tab too (shell/windows): dropped on it, the
+-- chat comes back to the main window's tabs, shown.
+local function takes_window_tabs(zone: { [any]: any }): { [any]: any }
+	local own_when, own_drop = zone.drop_when, zone.on_drop
+	zone.drop_when = function(payload: any): boolean
+		return from_window(payload) ~= nil or (own_when ~= nil and own_when(payload))
+	end
+	zone.on_drop = function(payload: any, e: any)
+		local chat = from_window(payload)
+		if chat then
+			local windows: any = boundary.load("@app/screens/shell/windows")
+			if windows and type(payload.from) == "string" then
+				windows.to_main(payload.from, chat)
+			end
+			return
+		end
+		if own_drop then
+			own_drop(payload, e)
+		end
+	end
+	return zone
+end
 
 local function read_num(v: any): number
 	if type(v) == "function" then
@@ -660,7 +733,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 		end,
 		h = 34,
 		pointer_events = "none",
-		ui.row(strip.zone {
+		ui.row(takes_window_tabs(strip.zone {
 			id = "session-tabs",
 			role = "tablist",
 			label = "Open chats",
@@ -701,7 +774,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 					}),
 				},
 			}),
-		}),
+		})),
 	}
 end
 

@@ -487,6 +487,40 @@ fn zeron_v2_has_the_top_bar_tabs() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// A chat in a window of its own (ui/screens/shell/windows.luau) in Zeron v2
+/// too: its window lists its tabs and shows the chosen one's chat, with a
+/// chat's composer (not a side chat's), and Zeron's window follower opens it
+/// as Zeron's (src/chat_windows.rs: the key says it's a chat's).
+#[test]
+fn zeron_v2_opens_a_chat_in_a_window_of_its_own() {
+    use zgx_script::Value;
+    let root = scratch("v2-windows");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let v2 = compose(&t, "zeron-v2").join("shell_fixture.luau");
+    let mut app = mount_at(&v2, &root.join("state"));
+    open(&mut app, "Fix the build");
+    let item = Value::record([
+        ("id", Value::from("zeron-chat-v2test")),
+        ("tabs", Value::List(std::rc::Rc::from(vec![Value::from("a2"), Value::from("a3")]))),
+        ("active", Value::from("a2")),
+    ]);
+    app.host
+        .set_state("screens/shell/windows.luau::shell_windows", Value::List(std::rc::Rc::from(vec![item])))
+        .unwrap();
+    app.frames(20);
+    let id = app.host.windows().with_untracked(|list| list.iter().map(|w| w.id.clone()).find(|id| crate::chat_windows::is_chat(id)));
+    let id = id.expect("the chat's window is declared");
+    assert_eq!(crate::chat_windows::key_of(&id), "zeron-chat-v2test");
+    let mut win = app.window(&id).expect("its window opens");
+    win.frames(30);
+    assert!(win.find("#window-tab-a2").is_some() && win.find("#window-tab-a3").is_some(), "its tabs");
+    assert!(win.find("#window-chat-a2").is_some(), "the chosen tab's chat shows");
+    let tree = win.tree();
+    assert!(tree.contains("Ask anything"), "a chat's composer, not a side chat's:\n{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 // ── Drop indicators stand over the composers ────────────────────────────────
 
 /// Whether `over` is in front of `under` at `(x, y)`: both under the point,

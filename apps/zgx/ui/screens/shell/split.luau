@@ -42,6 +42,10 @@
 --                           has one), shown
 --   split.new_tab()         a new chat, in a tab of its own once it's made
 --   split.reopen_closed()   the last tab closed, back (true if there was one)
+--   split.take_out(ids)     chats out of the tabs, not remembered as closed (moved
+--                           to a window of their own: shell/windows)
+--   split.holds(id)         whether a chat is in a tab (tracked)
+--   split.remember_closed(ids)  chats closed elsewhere, for `reopen_closed`
 --
 -- Resizing the window or sliding the sidebar runs none of this: a box's
 -- edges are each a percentage of the page plus points (zgx's terminal
@@ -54,6 +58,10 @@ local sessions = require("@account/sessions")
 local motion = require("@ds/motion")
 
 local M = {}
+
+-- Where `reopen_closed` brings a tab's chats back when not here (shell/windows: a
+-- window of their own that has the keyboard); true if it took them.
+M.reopen_elsewhere = nil :: (({ string }) -> boolean)?
 
 M.MAX = 6
 M.GAP = (ui.theme.get("zeron.inset.gap") :: number?) or 4
@@ -582,6 +590,51 @@ function M.close_tabs(keys: { string })
 	trees:set(list)
 end
 
+-- Chats out of the top bar's tabs, not remembered as closed: gone to a window of
+-- their own (shell/windows). A split left with one chat is that chat's tab.
+function M.take_out(ids: { string })
+	local list = trees:peek()
+	for _, id in ids do
+		list = taken_out(list, id, nil)
+	end
+	if list ~= trees:peek() then
+		trees:set(list)
+	end
+end
+
+-- Whether a chat is in one of the top bar's tabs (tracked).
+function M.holds(id: string): boolean
+	for _, t in trees:get() do
+		if holds(t, id) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Chats closed elsewhere (a window of their own's tab), remembered as tabs of their
+-- own for `reopen_closed`, the last first.
+function M.remember_closed(ids: { string })
+	if #ids == 0 then
+		return
+	end
+	local remembered: { Node } = {}
+	for i = #ids, 1, -1 do
+		table.insert(remembered, keyed(leaf(ids[i]), ids[i], true))
+	end
+	for _, t in closed_tabs:peek() do
+		if #remembered >= CLOSED_MAX then
+			break
+		end
+		-- (A chat alone closed before: remembered once, as it was closed last.)
+		local alone = leaves(t)
+		if not (#alone == 1 and table.find(ids, alone[1])) then
+			table.insert(remembered, t)
+		end
+	end
+	closed_tabs:set(remembered)
+end
+
 -- Whether a tab stays until it's closed.
 function M.kept(key: string): boolean
 	local t = tab_with_key(trees:get(), key)
@@ -661,6 +714,11 @@ function M.reopen_closed(): boolean
 			local rest = table.clone(list)
 			table.remove(rest, i)
 			closed_tabs:set(rest)
+			-- (Back in a window of its own when one has the keyboard.)
+			if M.reopen_elsewhere and M.reopen_elsewhere(leaves(alive)) then
+				M.take_out(leaves(alive))
+				return true
+			end
 			local tabs = trees:peek()
 			-- (Its chats out of any tab they're in now.)
 			for _, id in leaves(alive) do

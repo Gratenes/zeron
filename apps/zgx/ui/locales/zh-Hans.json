@@ -2700,6 +2700,7 @@
       "copied": "已拷贝{what}",
       "menu": {
         "open_in_new_tab": "在新标签页中打开",
+        "open_in_new_window": "在新窗口中打开",
         "sections": "分区",
         "new_section": "新建分区",
         "path": "路径",
@@ -3035,6 +3036,12 @@
     "tabs": {
       "keep": "保持标签页打开",
       "reopen": "重新打开已关闭的标签页"
+    },
+    "windows": {
+      "move_to_new": "移到新窗口",
+      "move_to_main": "移回主窗口",
+      "close_tab": "关闭标签页",
+      "untitled": "新对话"
     }
   },
   "onboarding": {
