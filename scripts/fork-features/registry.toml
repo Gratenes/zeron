@@ -652,3 +652,15 @@ markers = [
 ]
 rust = [["zeron-harness", "an_mcp_server_logged_in_only_elsewhere_is_said_when_it_needs_auth"], ["zeron-harness", "mcp_store_gaps_are_servers_logged_in_in_the_own_store_only"]]
 
+[[feature]]
+id = "mcp-oauth-offline-access"
+title = "MCP sign-in asks for offline_access whenever the authorization server offers it (discovered, stored or asked-for scopes) and DCR registers its scopes, so OAuth MCP servers like Tripo (Ory Hydra) get a refresh token and stay signed in"
+owner = "Zeron Management (8a6897a4)"
+branch = "mcp-oauth-offline-access"
+commits = ["8787ec116", "0a2202575"]
+markers = [
+  ["crates/engine/src/mcp_servers/oauth.rs", 'fn with_offline_access'],
+  ["crates/engine/src/mcp_servers/oauth.rs", 'fn discovered_scopes'],
+]
+rust = [["zeron-engine", "a_stored_scope_list_without_offline_access_is_mended_at_sign_in"], ["zeron-engine", "discovered_scopes_adds_offline_access_the_server_offers"], ["zeron-engine", "dynamic_registration_names_the_scopes_it_will_ask_for"]]
+

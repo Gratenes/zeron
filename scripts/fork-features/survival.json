@@ -20,6 +20,7 @@
  "inline-video": 0.97,
  "mcp-ambiguous-title": 0.97,
  "mcp-model-options": 0.97,
+ "mcp-oauth-offline-access": 0.97,
  "phone-tools": 0.92,
  "pin-fallback": 0.8,
  "plugin-device-review": 0.64,
