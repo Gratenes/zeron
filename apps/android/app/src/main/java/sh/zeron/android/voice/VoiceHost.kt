@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 @Composable
-fun VoiceHost(controller: VoiceController, modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 176.dp)) {
+fun VoiceHost(controller: VoiceController, modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
     val s by controller.snapshot.collectAsState()
     val view = LocalView.current
     DisposableEffect(s.live) {

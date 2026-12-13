@@ -203,7 +203,7 @@ fun VoiceSettingsScreen(controller: VoiceController, onBack: () -> Unit) {
                 val tips = listOf(
                     Triple(R.drawable.zi_smartphone, "Hold it to your ear", "The screen turns off and Codex plays through the earpiece."),
                     Triple(R.drawable.zi_phone_hang_up, "Lock your phone", "The call keeps going. Its notification has Mute and End; an incoming call ends it."),
-                    Triple(R.drawable.zi_microphone, "Start from the bottom bar", "Tap the microphone; hold it to switch device or voice."),
+                    Triple(R.drawable.zi_microphone, "Start from the microphone button", "It's at the top of Home and of each chat. Tap it to call; hold it to switch device or voice."),
                 )
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                     tips.forEachIndexed { i, (icon, title, detail) ->
