@@ -215,7 +215,7 @@ private fun MainNav(model: AppModel) {
     val toastHosts = remember { ToastHosts() }
     androidx.compose.runtime.CompositionLocalProvider(LocalToastHosts provides toastHosts) {
     Box(
-        Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+        Modifier.fillMaxSize().swallowSidewaysDrags().onPreviewKeyEvent { e ->
             if (e.type != KeyEventType.KeyDown || !(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
             val chat = if (wide) shell.selected else nav.currentBackStackEntry?.takeIf { it.destination.route == Routes.CHAT }?.arguments?.getString("id")
             when {

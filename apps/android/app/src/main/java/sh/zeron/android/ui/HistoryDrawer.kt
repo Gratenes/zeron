@@ -344,6 +344,45 @@ private fun Modifier.pageSwipes(targets: State<SwipeTargets>): Modifier =
         }
     }
 
+/**
+ * A sideways drag nothing claimed ends without a tap. Compose's clickable only gives up a tap when
+ * the finger leaves the item or a move is consumed, so a drag across a list row (rows don't swipe)
+ * opened it. Put on the root: in the Main pass parents run after children, so every scroller and
+ * the drawer have had their say before this consumes the move that a child's tap checks for.
+ */
+fun Modifier.swallowSidewaysDrags(): Modifier =
+    pointerInput(Unit) {
+        val slop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var dx = 0f
+            var dy = 0f
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.changes.size > 1) return@awaitEachGesture
+                val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                val delta = change.positionChange()
+                dx += delta.x
+                dy += delta.y
+                when (claimSwipe(dx, dy, slop, drawer = true, home = true)) {
+                    SwipeClaim.Undecided -> continue
+                    SwipeClaim.Yield -> return@awaitEachGesture
+                    else -> {
+                        change.consume()
+                        break
+                    }
+                }
+            }
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                change.consume()
+                if (!change.pressed) break
+            }
+        }
+    }
+
 internal enum class SwipeClaim { Undecided, Yield, Drawer, Home }
 
 /**
