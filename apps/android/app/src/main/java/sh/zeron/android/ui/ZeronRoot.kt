@@ -626,6 +626,7 @@ private fun Home(
     }
     if (tab != null && tab != HomeTab.Sessions) androidx.activity.compose.BackHandler { onTab(HomeTab.Sessions) }
     var newProject by remember { mutableStateOf(false) }
+    var fleetProject by rememberSaveable { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(Modifier.fillMaxSize().nestedScroll(fabScroll)) {
             when (tab ?: HomeTab.Sessions) {
@@ -645,7 +646,7 @@ private fun Home(
                 HomeTab.Fleet -> FleetScreen(
                     model,
                     onOpenDevice = onOpenDevice,
-                    onOpenProject = { p -> p.projectIds.firstOrNull()?.let(onNewInProject) },
+                    onOpenProject = { p -> fleetProject = p.key },
                     onNewProject = { newProject = true },
                 )
             }
@@ -671,6 +672,17 @@ private fun Home(
                 HomeBar(model, tab, onTab, onNew)
             }
         }
+    }
+    fleetProject?.let { key ->
+        ProjectSheet(
+            model,
+            key,
+            onDismiss = { fleetProject = null },
+            onNewSession = { id ->
+                fleetProject = null
+                onNewInProject(id)
+            },
+        )
     }
     if (newProject) {
         NewProjectScreen(model, onDismiss = { newProject = false }) { id ->

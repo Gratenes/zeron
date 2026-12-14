@@ -801,6 +801,21 @@ class AppModel(private val app: Application) {
     fun renameSection(id: String, name: String) = attempt("rename section") { _client.value?.renameSection(id, name) }
     fun deleteSection(id: String) = attempt("delete section") { _client.value?.deleteSection(id) }
 
+    /** Renames every checkout of a repository; blank goes back to the folder name. */
+    fun renameProject(ids: List<String>, name: String) = attempt("rename project") {
+        val c = _client.value ?: return
+        ids.forEach { c.renameProject(it, name.trim().ifEmpty { null }) }
+    }
+
+    /** Removes the checkouts and their sessions from Zeron. Folders on the devices stay. */
+    fun deleteProject(ids: List<String>) {
+        attempt("delete project") {
+            val c = _client.value ?: return
+            ids.forEach { c.deleteProject(it) }
+        }
+        toast(if (ids.size == 1) "Project removed" else "Project removed from ${ids.size} devices")
+    }
+
     fun row(id: String): SessionRow? = _client.value?.sessionRow(id)
 
     fun delete(id: String) = attempt("delete") {
