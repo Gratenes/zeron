@@ -53,8 +53,6 @@ pub struct DiscoveredOAuth {
     pub registration_endpoint: Option<String>,
     pub resource: Option<String>,
     pub scopes: Vec<String>,
-    /// The authorization server advertises `offline_access`, the scope under
-    /// which it issues a refresh token (see [`with_offline_access`]).
     pub offline_access: bool,
 }
 
@@ -133,9 +131,6 @@ struct DynamicClientRegistrationRequest {
     grant_types: Vec<String>,
     response_types: Vec<String>,
     token_endpoint_auth_method: String,
-    /// The scopes the client will ask for (RFC 7591): a server that limits a
-    /// client to its registered scopes (Ory Hydra) then allows them all,
-    /// `offline_access` included.
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
 }
@@ -282,16 +277,6 @@ fn names_server(resource: &Url, server: &Url) -> bool {
 
 const OFFLINE_ACCESS: &str = "offline_access";
 
-/// `scopes` with `offline_access` added when the authorization server
-/// advertises it and neither it nor Hydra's `offline` alias is asked for yet.
-/// Resource metadata lists the resource's own scopes and never
-/// `offline_access`, and servers such as Ory Hydra issue a refresh token only
-/// when it is granted: without it the vault has nothing to refresh with, and
-/// the connection drops to signed-out when the access token expires.
-/// Applied to every sign-in's scopes, not only discovered ones: a re-sign-in
-/// asks for the scopes its connection was stored with, and a connection
-/// first signed in without `offline_access` would otherwise lack a refresh
-/// token for good.
 pub(crate) fn with_offline_access(mut scopes: Vec<String>, advertised: bool) -> Vec<String> {
     if advertised
         && !scopes.is_empty()
@@ -302,9 +287,6 @@ pub(crate) fn with_offline_access(mut scopes: Vec<String>, advertised: bool) -> 
     scopes
 }
 
-/// The scopes to ask for: the server's `WWW-Authenticate` hint, else the
-/// protected resource's `scopes_supported`, else the authorization server's;
-/// with `offline_access` when the authorization server offers it.
 fn discovered_scopes(
     hint: Option<&str>,
     resource_scopes: &[String],
@@ -567,8 +549,6 @@ async fn register_dynamic_client(
     };
     match register_once(http, registration_endpoint, &payload).await? {
         Ok(client) => Ok(client),
-        // A server that refuses the client metadata over its `scope`
-        // (RFC 7591 lets it): registered as before, without one.
         Err((400 | 422, _)) if payload.scope.is_some() => {
             payload.scope = None;
             register_once(http, registration_endpoint, &payload)
@@ -586,8 +566,6 @@ fn registration_rejected((status, body): (u16, String)) -> String {
     )
 }
 
-/// One registration: the client, or the HTTP status and body it was refused
-/// with. `Err` outside: the request itself failed.
 async fn register_once(
     http: &reqwest::Client,
     registration_endpoint: &str,
@@ -1171,11 +1149,6 @@ mod tests {
         );
     }
 
-    /// Tripo, Dec 13: the vault connection was first signed in without
-    /// `offline_access` and stored with those scopes; every re-sign-in asked
-    /// for them again, so the connection kept dropping to signed-out about an
-    /// hour after each sign-in. A sign-in's scopes are mended whatever their
-    /// source.
     #[test]
     fn a_stored_scope_list_without_offline_access_is_mended_at_sign_in() {
         let stored = strs(&["asset:read", "task:read"]);
@@ -1297,9 +1270,6 @@ mod tests {
         }
     }
 
-    /// A registration endpoint that refuses client metadata carrying a
-    /// `scope` (allowed by RFC 7591) still registers Zeron, as before the
-    /// scope was sent; one refusing for another reason is not retried.
     #[tokio::test]
     async fn a_registration_refused_over_its_scope_is_retried_without_one() {
         async fn endpoint(refuse_scope_with: u16) -> (String, Arc<Mutex<Vec<bool>>>) {
