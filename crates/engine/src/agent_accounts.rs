@@ -11194,6 +11194,7 @@ sys.exit(0)
             saved_at: 1,
             created_at: None,
             store_key: None,
+            credentials_verified: false,
             source_fingerprint: None,
         };
         let outcome = accounts.antigravity_usage(&slot).await;
