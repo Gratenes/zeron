@@ -358,6 +358,19 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
                 is AccountsTarget.Device -> "Account changes affect new sessions on ${target.name}. Signing in runs on ${target.name}; you finish in the browser here."
             },
         ).joinToString("\n\n")
+        // The account in use running out before its window resets.
+        val inUse = accounts.firstOrNull { it.active }
+        val warning = inUse?.let { runway(it.usage, System.currentTimeMillis()) }
+        if (warning != null && target is AccountsTarget.Device) {
+            item("runway") {
+                val ws = model.workspace.collectAsState().value
+                val running = ws?.let(::frontRows).orEmpty().count {
+                    it.deviceId == target.deviceId && it.harness == target.harness &&
+                        (it.indicator == uniffi.zeron_core.ChatIndicator.WORKING || it.indicator == uniffi.zeron_core.ChatIndicator.WAITING)
+                }
+                RunwayCard(warning, inUse.title, running, Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp))
+            }
+        }
         cloudSection("Accounts on $deviceName", footer = footer) {
             val placeholder: Pair<String, String?>? = when {
                 target is AccountsTarget.Device && deviceAccounts == null ->
