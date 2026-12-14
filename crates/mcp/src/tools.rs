@@ -2101,6 +2101,8 @@ impl Tools {
             harness,
             model: model.clone(),
             reasoning,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
             model_options: model_options.clone(),
             sandbox,
             access,
