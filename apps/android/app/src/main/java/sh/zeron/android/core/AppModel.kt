@@ -223,6 +223,7 @@ class AppModel(private val app: Application) {
                     .putString("draft.effort", value.effort)
                     .putBoolean("draft.cloud", value.cloud)
                     .putString("draft.access", value.access?.name)
+                    .putBoolean("draft.plan", value.plan)
                     .apply()
             }
         }
@@ -235,6 +236,7 @@ class AppModel(private val app: Application) {
         effort = settings.getString("draft.effort", null),
         cloud = settings.getBoolean("draft.cloud", false),
         access = settings.getString("draft.access", null)?.let { runCatching { uniffi.zeron_core.AccessMode.valueOf(it) }.getOrNull() },
+        plan = settings.getBoolean("draft.plan", false),
     )
 
     var launch = LaunchOptions()

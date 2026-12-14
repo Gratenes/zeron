@@ -343,7 +343,10 @@ private fun MainNav(model: AppModel) {
         settingsGraph(nav, model, openChat = { id ->
             nav.popBackStack(Routes.HOME, inclusive = false)
             open(id)
-        })
+        }, openFleet = if (wide) null else ({
+            nav.popBackStack(Routes.HOME, inclusive = false)
+            homeTab = HomeTab.Fleet
+        }))
         composable(Routes.CHAT) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             Box(Modifier.fillMaxSize().homeSwipeLayer(homeSwipe, entry.id)) {
@@ -451,6 +454,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
     model: AppModel,
     openChat: (String) -> Unit,
     onClose: (() -> Unit)? = null,
+    openFleet: (() -> Unit)? = null,
 ) {
     fun back() {
         if (!nav.popBackStack()) onClose?.invoke()
@@ -466,6 +470,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
                 onOpenProviders = { nav.navigate(Routes.providers(null)) },
                 onOpenCloud = { nav.navigate(Routes.CLOUD) },
                 onOpenBilling = { nav.navigate(Routes.BILLING) },
+                onOpenFleet = openFleet,
             )
         }
     }
