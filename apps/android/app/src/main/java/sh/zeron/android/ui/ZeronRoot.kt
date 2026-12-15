@@ -105,6 +105,7 @@ object Routes {
     const val VOICE_SETTINGS = "voice-settings"
     const val PHONE_ACCESS = "phone-access"
     const val PROVIDERS = "providers?target={target}"
+    const val MCP_SERVERS = "mcp-servers"
     const val CLOUD = "cloud"
     const val BILLING = "billing"
     const val CLOUD_REPOS = "cloud-repos"
@@ -468,6 +469,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
                 onOpenPhoneAccess = { nav.navigate(Routes.PHONE_ACCESS) },
                 onBack = ::back,
                 onOpenProviders = { nav.navigate(Routes.providers(null)) },
+                onOpenMcpServers = { nav.navigate(Routes.MCP_SERVERS) },
                 onOpenCloud = { nav.navigate(Routes.CLOUD) },
                 onOpenBilling = { nav.navigate(Routes.BILLING) },
                 onOpenFleet = openFleet,
@@ -491,6 +493,9 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
             onOpenAccounts = { target -> nav.navigate(Routes.accounts(target.encode(), signIn = false)) },
             onOpenCloud = { nav.navigate(Routes.CLOUD) },
         )
+    }
+    composable(Routes.MCP_SERVERS) {
+        McpServersScreen(model, onBack = ::back)
     }
     composable(Routes.CLOUD) {
         CloudSettingsScreen(

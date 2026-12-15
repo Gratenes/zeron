@@ -83,6 +83,7 @@ fun SettingsScreen(
     onOpenPhoneAccess: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     onOpenProviders: () -> Unit = {},
+    onOpenMcpServers: () -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onOpenBilling: () -> Unit = {},
     /** Phones: Devices and Projects open Home's Fleet tab. */
@@ -116,6 +117,9 @@ fun SettingsScreen(
             val usage = client?.let { c -> usageSummary(online.mapNotNull { DeviceAccountsCache.get(c, it) }) }
             val where = if (hosts.isEmpty()) "Agents and their accounts on each device" else "Agents and accounts on ${hosts.size} device${if (hosts.size == 1) "" else "s"}"
             CloudRow(i, n, "Providers and accounts", usage?.let { "Usage: $it" } ?: where, leading = { IconTile(ZIcons.Bot) }, onClick = onOpenProviders)
+        })
+        add(Setting("Agents", "MCP servers", "mcp servers tools connectors integrations linear github sentry") { i, n ->
+            CloudRow(i, n, "MCP servers", "Tools your agents can reach on each computer", leading = { IconTile(ZIcons.Server) }, onClick = onOpenMcpServers)
         })
         add(Setting("Agents", "Access defaults", "permissions approvals plan first mode sandbox new sessions") { i, n -> AccessDefaultsRow(model, i, n) })
         if (offered) {
