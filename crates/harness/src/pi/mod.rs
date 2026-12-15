@@ -1,11 +1,11 @@
 mod catalog;
 pub(crate) use catalog::provider_name;
 mod mcp;
-mod normalize;
+pub(crate) mod normalize;
 mod proxy;
-mod rpc;
-mod sessions;
-mod ui;
+pub(crate) mod rpc;
+pub(crate) mod sessions;
+pub(crate) mod ui;
 
 use crate::{
     Harness, HarnessError, RunControls,
@@ -23,8 +23,8 @@ use std::{
 use tokio::sync::mpsc;
 use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 
-const STATE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
-const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const STATE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(30);
 const IDLE_QUEUE_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_QUEUE_POLL: Duration = Duration::from_millis(250);
 
@@ -56,6 +56,15 @@ const NO_MCP_SINCE: semver::Version = semver::Version::new(1, 0, 4);
 
 fn no_mcp_arg(version: Option<semver::Version>) -> Option<String> {
     (version? >= NO_MCP_SINCE).then(|| "--no-mcp".to_owned())
+}
+
+pub(crate) fn append_system_prompt_args(request: &RunRequest) -> Vec<String> {
+    match request.system_instructions.as_deref().map(str::trim) {
+        Some(instr) if !instr.is_empty() => {
+            vec!["--append-system-prompt".into(), instr.to_owned()]
+        }
+        _ => Vec::new(),
+    }
 }
 
 impl PiHarness {
@@ -150,60 +159,93 @@ impl PiHarness {
                 }
             }
         }
-        let mut cmd = Command::new(&exe);
-        crate::process::owned::configure(&mut cmd);
-        crate::compose_child_path(&mut cmd, &exe);
-        if let Some(dir) = &self.agent_dir {
-            cmd.env("PI_CODING_AGENT_DIR", dir);
-        }
-        crate::apply_run_env(&mut cmd, run_env);
-        cmd.args(["--mode", "rpc", "--no-themes"])
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let scratch = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)?;
-        let proxy_scratch = self::proxy::configure(&mut cmd, run_env)?;
-        let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
-            crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(&exe))
-        })?;
-        let mut child = Child::new(child);
-        let tail = crate::StderrTail::default();
-        let mut lines = crate::lossy_lines::lossy_lines(child.stderr.take().expect("piped stderr"));
-        let stderr = tail.clone();
-        let stderr_task = tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                stderr.push(&line);
-            }
-            stderr.close();
-        });
-        let transport = rpc::Transport::new(
-            child.stdin.take().expect("piped stdin"),
-            child.stdout.take().expect("piped stdout"),
-        );
-        Ok(Process {
-            child,
-            _scratch: scratch,
-            _proxy_scratch: proxy_scratch,
-            transport,
-            tail,
-            stderr_task,
-            dialogs: Default::default(),
-            exit_deadline: None,
+        let mut all = vec!["--mode".into(), "rpc".into(), "--no-themes".into()];
+        all.extend_from_slice(args);
+        spawn(Launch {
+            label: "Pi",
+            exe: &exe,
+            args: all,
+            agent_dir: self.agent_dir.clone(),
+            unset: &[],
+            cwd,
+            mcp,
+            extra_mcp,
+            run_env,
         })
     }
 }
-struct Process {
-    child: Child,
+pub(crate) struct Launch<'a> {
+    pub label: &'static str,
+    pub exe: &'a Path,
+    pub args: Vec<String>,
+    pub agent_dir: Option<PathBuf>,
+    pub unset: &'static [&'static str],
+    pub cwd: &'a Path,
+    pub mcp: Option<&'a zeron_proto::McpServer>,
+    pub extra_mcp: &'a [zeron_proto::McpServer],
+    pub run_env: &'a std::collections::BTreeMap<String, String>,
+}
+pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
+    let mut cmd = Command::new(launch.exe);
+    crate::process::owned::configure(&mut cmd);
+    crate::compose_child_path(&mut cmd, launch.exe);
+    if let Some(dir) = &launch.agent_dir {
+        cmd.env("PI_CODING_AGENT_DIR", dir);
+        for key in launch.unset {
+            cmd.env_remove(key);
+        }
+    }
+    crate::apply_run_env(&mut cmd, launch.run_env);
+    cmd.args(&launch.args)
+        .current_dir(launch.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let scratch = self::mcp::configure_all(&mut cmd, launch.mcp, launch.extra_mcp)?;
+    let proxy_scratch = self::proxy::configure(&mut cmd, launch.run_env)?;
+    let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+        crate::executable::spawn_error(e, Some(launch.cwd), || {
+            crate::executable::binary_hint(launch.exe)
+        })
+    })?;
+    let mut child = Child::new(child);
+    let tail = crate::StderrTail::default();
+    let mut lines = crate::lossy_lines::lossy_lines(child.stderr.take().expect("piped stderr"));
+    let stderr = tail.clone();
+    let stderr_task = tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            stderr.push(&line);
+        }
+        stderr.close();
+    });
+    let transport = rpc::Transport::new(
+        launch.label,
+        child.stdin.take().expect("piped stdin"),
+        child.stdout.take().expect("piped stdout"),
+    );
+    Ok(Process {
+        label: launch.label,
+        child,
+        _scratch: scratch,
+        _proxy_scratch: proxy_scratch,
+        transport,
+        tail,
+        stderr_task,
+        dialogs: ui::Dialogs::new(launch.label),
+        exit_deadline: None,
+    })
+}
+pub(crate) struct Process {
+    pub label: &'static str,
+    pub child: Child,
     _scratch: Option<crate::scratch::ScratchDir>,
     /// The account-proxy extension of a rotating chat ([`proxy`]).
     _proxy_scratch: Option<crate::scratch::ScratchDir>,
-    transport: rpc::Transport,
-    tail: crate::StderrTail,
+    pub transport: rpc::Transport,
+    pub tail: crate::StderrTail,
     stderr_task: tokio::task::JoinHandle<()>,
-    dialogs: ui::Dialogs,
+    pub dialogs: ui::Dialogs,
     exit_deadline: Option<tokio::time::Instant>,
 }
 impl Drop for Process {
@@ -212,7 +254,7 @@ impl Drop for Process {
     }
 }
 impl Process {
-    async fn next(&mut self) -> Result<Value, HarnessError> {
+    pub async fn next(&mut self) -> Result<Value, HarnessError> {
         loop {
             tokio::select! {
                 biased;
@@ -221,16 +263,16 @@ impl Process {
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
-                } => return Err(HarnessError::Protocol("Pi exited".into())),
+                } => return Err(HarnessError::Protocol(format!("{} exited", self.label))),
                 status = self.child.wait(), if self.exit_deadline.is_none() => {
                     status?;
                     self.exit_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(100));
                 }
-                frame = self.transport.incoming.recv() => return frame.unwrap_or_else(|| Err(HarnessError::Protocol("Pi disconnected".into()))),
+                frame = self.transport.incoming.recv() => return frame.unwrap_or_else(|| Err(HarnessError::Protocol(format!("{} disconnected", self.label)))),
             }
         }
     }
-    async fn query(
+    pub async fn query(
         &mut self,
         command: Value,
         backlog: &mut Vec<Value>,
@@ -246,7 +288,7 @@ impl Process {
         loop {
             let frame = self.next().await?;
             if frame["type"] == "response" && frame["id"] == id {
-                return Ok(response_data(frame));
+                return Ok(response_data(frame, self.label));
             }
             if frame["type"] == "extension_ui_request" {
                 self.dialogs.request(self.transport.client.clone(), &frame);
@@ -255,7 +297,18 @@ impl Process {
             }
         }
     }
-    async fn shutdown(&mut self, grace: Duration) {
+    pub async fn failure_message(&mut self, error: HarnessError) -> String {
+        let status = tokio::time::timeout(Duration::from_millis(250), self.child.wait())
+            .await
+            .ok()
+            .and_then(Result::ok);
+        if status.is_none() {
+            return error.to_string();
+        }
+        self.tail.wait_closed().await;
+        crate::crash_message(self.label, status, &self.tail)
+    }
+    pub async fn shutdown(&mut self, grace: Duration) {
         self.dialogs.cancel(&self.transport.client);
         self.transport.close_input_for_teardown();
         self.child.shutdown(grace).await;
@@ -268,12 +321,12 @@ fn thinking_selected(request: &RunRequest) -> bool {
             .get("pi_thinking")
             .is_some_and(|v| v == "off")
 }
-fn response_data(frame: Value) -> Result<Value, HarnessError> {
+pub(crate) fn response_data(frame: Value, label: &str) -> Result<Value, HarnessError> {
     if frame["success"] == true {
         Ok(frame["data"].clone())
     } else {
         Err(HarnessError::Protocol(format!(
-            "Pi {}: {}",
+            "{label} {}: {}",
             string(&frame, "command"),
             frame["error"].as_str().unwrap_or("command failed")
         )))
@@ -400,15 +453,7 @@ impl Harness for PiHarness {
                 .and_then(|exe| crate::executable::binary_version(&exe));
             args.extend(no_mcp_arg(version));
         }
-        if let Some(instr) = request
-            .system_instructions
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            args.push("--append-system-prompt".into());
-            args.push(instr.to_owned());
-        }
+        args.extend(append_system_prompt_args(&request));
         let process = self.spawn(
             Path::new(&request.cwd),
             &args,
@@ -462,19 +507,7 @@ impl Harness for PiHarness {
                 _=consumer.closed()=>Ok(()),
             };
             if let Err(error) = result {
-                let status =
-                    tokio::time::timeout(Duration::from_millis(250), runner.process.child.wait())
-                        .await
-                        .ok()
-                        .and_then(Result::ok);
-                if status.is_some() {
-                    runner.process.tail.wait_closed().await;
-                }
-                runner.norm.error = Some(if status.is_some() {
-                    crate::crash_message("Pi", status, &runner.process.tail)
-                } else {
-                    error.to_string()
-                });
+                runner.norm.error = Some(runner.process.failure_message(error).await);
             }
             runner.process.shutdown(kill_grace).await;
             let _ = runner.finish().await;
@@ -1009,7 +1042,7 @@ impl Runner {
         }
         if frame["type"] == "extension_ui_request" {
             if !self.active {
-                ui::Dialogs::default().request(self.process.transport.client.clone(), &frame);
+                ui::Dialogs::new("Pi").request(self.process.transport.client.clone(), &frame);
                 tracing::debug!(method = %string(&frame, "method"), "Pi UI request outside a run");
                 return Ok(());
             }
@@ -1028,7 +1061,7 @@ impl Runner {
             let Some(pending) = self.pending.remove(string(&frame, "id")) else {
                 return Ok(());
             };
-            let data = match (response_data(frame), &pending) {
+            let data = match (response_data(frame, self.process.label), &pending) {
                 (Ok(data), _) => data,
                 (Err(error), Pending::Prompt(epoch) | Pending::Command(epoch)) => {
                     return self.rejected(*epoch, error).await;
@@ -1157,16 +1190,16 @@ pub(crate) async fn load_images_capped(paths: &[String], each: u64, total: u64) 
                 images.push(json!({"type":"image","data":data,"mimeType":mime}));
             }
             Ok(Ok(None)) => {
-                tracing::debug!(%path, "Pi attachment is not an inlinable image; path ref only");
+                tracing::debug!(%path, "Attachment is not an inlinable image; path ref only");
             }
             Ok(Err(error)) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                tracing::debug!(%path, "Pi attachment over inline cap; path ref only");
+                tracing::debug!(%path, "Attachment over inline cap; path ref only");
             }
             Ok(Err(error)) => {
-                tracing::warn!(%path, %error, "Pi attachment unreadable; path ref only");
+                tracing::warn!(%path, %error, "Attachment unreadable; path ref only");
             }
             Err(error) => {
-                tracing::warn!(%path, %error, "Pi attachment reader task failed; path ref only");
+                tracing::warn!(%path, %error, "Attachment reader task failed; path ref only");
             }
         }
     }
