@@ -137,19 +137,20 @@ fun SettingsScreen(
             val online = hosts.count { it.online || it.isSelf }
             val projects = workspace?.let(::fleetProjects).orEmpty()
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                CloudRow(0, 4, "Devices", if (hosts.isEmpty()) "No computers yet" else "$online of ${hosts.size} online", leading = { IconTile(ZIcons.Fleet) }, onClick = onOpenFleet ?: onOpenProviders)
-                CloudRow(1, 4, "Projects", "${projects.size} project${if (projects.size == 1) "" else "s"}", leading = { IconTile(ZIcons.Folder) }, onClick = onOpenFleet ?: onOpenProviders)
+                CloudRow(0, 5, "Devices", if (hosts.isEmpty()) "No computers yet" else "$online of ${hosts.size} online", leading = { IconTile(ZIcons.Fleet) }, onClick = onOpenFleet ?: onOpenProviders)
+                CloudRow(1, 5, "Projects", "${projects.size} project${if (projects.size == 1) "" else "s"}", leading = { IconTile(ZIcons.Folder) }, onClick = onOpenFleet ?: onOpenProviders)
                 SegmentedListItem(
                     onClick = { model.setGroupByProject(!groupByProject) },
-                    shapes = segmentedShapes(2, 4),
+                    shapes = segmentedShapes(2, 5),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Project) },
                     supportingContent = { Text("Recent sessions grouped by repository") },
                     trailingContent = { Switch(groupByProject, { model.setGroupByProject(it) }) },
                 ) { Text("Group by project") }
+                ArchiveIdleRow(model, 3, 5)
                 SegmentedListItem(
                     onClick = onArchived,
-                    shapes = segmentedShapes(3, 4),
+                    shapes = segmentedShapes(4, 5),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Archive) },
                     supportingContent = { (workspace?.archived?.size ?: 0).takeIf { it > 0 }?.let { Text("$it sessions") } },
@@ -472,6 +473,28 @@ private fun AccessDefaultsRow(model: AppModel, index: Int, count: Int) {
                         model.lastDraft = draft
                     },
                 )),
+            ))
+        }
+    }
+}
+
+/** Archives sessions nobody touched for a while, like the desktop app's Activity setting. */
+@Composable
+private fun ArchiveIdleRow(model: AppModel, index: Int, count: Int) {
+    val days by model.archiveAfterDays.collectAsState()
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Box {
+        CloudRow(
+            index, count, "Archive idle sessions",
+            if (days == 0) "Never" else "${sh.zeron.android.core.archiveAfterLabel(days)} without activity · pinned ones stay",
+            leading = { IconTile(ZIcons.Snooze) },
+            onClick = { open = true },
+        )
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            ChoiceMenu(open, { open = false }, listOf(
+                MenuSection("Archive idle sessions", sh.zeron.android.core.ARCHIVE_AFTER_DAYS.map { d ->
+                    MenuChoice(sh.zeron.android.core.archiveAfterLabel(d), d == days) { model.setArchiveAfterDays(d) }
+                }),
             ))
         }
     }

@@ -190,6 +190,37 @@ class AppModel(private val app: Application) {
         settings.edit().putBoolean("groupByProject", on).apply()
     }
 
+    private val _archiveAfterDays = MutableStateFlow(settings.getInt("archiveAfterDays", 0))
+    /** Sessions idle this many days are archived while the app is open (0: never). */
+    val archiveAfterDays: StateFlow<Int> = _archiveAfterDays.asStateFlow()
+
+    fun setArchiveAfterDays(days: Int) {
+        _archiveAfterDays.value = days
+        settings.edit().putInt("archiveAfterDays", days).apply()
+        lastIdleSweepMs = 0L
+        rawWorkspace?.let(::sweepIdle)
+    }
+
+    private var seenArchived: Set<String>? = null
+    private var lastIdleSweepMs = 0L
+
+    /** Archives sessions idle past [archiveAfterDays], at most every few minutes, with Undo. */
+    private fun sweepIdle(ws: WorkspaceSnapshot) {
+        val now = System.currentTimeMillis()
+        val rows = sh.zeron.android.ui.frontRows(ws)
+        val before = decodeCameBack(settings.getString("archive.cameBack", null))
+        val cameBack = noteCameBack(before, seenArchived, rows.mapTo(HashSet()) { it.id }, now)
+        if (cameBack != before) settings.edit().putString("archive.cameBack", encodeCameBack(cameBack)).apply()
+        seenArchived = ws.archived.mapTo(HashSet()) { it.id }
+        val days = _archiveAfterDays.value
+        if (days <= 0 || !inForeground || now - lastIdleSweepMs < IDLE_SWEEP_EVERY_MS) return
+        lastIdleSweepMs = now
+        val ids = idleSessions(rows, days, now, cameBack)
+        if (ids.isEmpty()) return
+        ids.forEach { id -> attempt("archive") { _client.value?.archiveSession(id) } }
+        toast(if (ids.size == 1) "Archived 1 idle session" else "Archived ${ids.size} idle sessions", "Undo") { ids.forEach(::unarchive) }
+    }
+
     private val _collapsed = MutableStateFlow(settings.getStringSet("collapsedGroups", emptySet())!!.toSet())
     val collapsed: StateFlow<Set<String>> = _collapsed.asStateFlow()
 
@@ -251,6 +282,7 @@ class AppModel(private val app: Application) {
         setPublished = {
             rawWorkspace = it
             _workspace.value = it.hiding(heldDeletes.keys)
+            sweepIdle(it)
         },
         revisionOf = { it.revision },
         clientRevision = { it.workspaceRevision() },
@@ -979,6 +1011,9 @@ class AppModel(private val app: Application) {
 }
 
 private const val REST_AFTER_MS = 30_000L
+
+/** How often idle sessions are looked for while the app is open. */
+private const val IDLE_SWEEP_EVERY_MS = 5 * 60_000L
 
 /** How long a delete waits for Undo: a little past the snackbar's long duration (10 s). */
 internal const val UNDO_HOLD_MS = 10_500L
