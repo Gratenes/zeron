@@ -431,3 +431,29 @@ private fun QuickAccountRow(a: DeviceAccountInfo, busy: Boolean, onSwitch: () ->
         }
     }
 }
+
+private val agentNames = mapOf(
+    "claude-code" to "Claude", "codex" to "Codex", "cursor" to "Cursor", "grok" to "Grok", "pi" to "Pi",
+    "omp" to "Oh My Pi", "opencode" to "OpenCode", "antigravity" to "Antigravity", "hermes" to "Hermes", "devin" to "Devin",
+)
+
+/** A short name for an agent's harness id, for one-line summaries. */
+fun agentShortName(harness: String): String = agentNames[harness] ?: harness.replaceFirstChar { it.uppercase() }
+
+/**
+ * Settings' one-line usage summary: per agent, the busiest login in use on any
+ * computer, busiest first, at most `max` agents ("Claude 82% · Codex 40%").
+ * Null when no login in use reports usage.
+ */
+fun usageSummary(lists: Collection<List<DeviceAccountInfo>>, max: Int = 2): String? {
+    val peaks = HashMap<String, Float>()
+    for (list in lists) {
+        for ((harness, logins) in list.groupBy { it.harness }) {
+            val peak = loginInUse(logins)?.peakUsage ?: continue
+            peaks[harness] = maxOf(peaks[harness] ?: 0f, peak)
+        }
+    }
+    if (peaks.isEmpty()) return null
+    return peaks.entries.sortedByDescending { it.value }.take(max)
+        .joinToString(" · ") { (h, f) -> "${agentShortName(h)} ${percent(f)}" }
+}

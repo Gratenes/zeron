@@ -256,4 +256,22 @@ class AccountUsageTest {
         assertEquals(listOf("Couldn't switch: Claude Code is busy"), errors)
         assertEquals(listOf("activate b"), core.calls)
     }
+
+    @Test
+    fun usageSummaryShowsEachAgentsBusiestLoginInUseAcrossComputers() {
+        val mac = listOf(
+            login("a", active = true, usage = listOf(w("5h", 0.42f))),
+            login("b", usage = listOf(w("5h", 0.99f))), // not in use: ignored
+            login("c", active = true, harness = "codex", usage = listOf(w("week", 0.12f))),
+        )
+        val pc = listOf(login("d", active = true, usage = listOf(w("5h", 0.8f), w("week", 0.3f))))
+        assertEquals("Claude 80% · Codex 12%", usageSummary(listOf(mac, pc)))
+        assertEquals("Claude 80%", usageSummary(listOf(mac, pc), max = 1))
+    }
+
+    @Test
+    fun usageSummaryIsNullWithoutUsage() {
+        assertNull(usageSummary(emptyList()))
+        assertNull(usageSummary(listOf(listOf(login("a", active = true)))))
+    }
 }

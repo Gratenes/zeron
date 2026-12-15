@@ -116,10 +116,21 @@ fun SettingsScreen(
             val offered = model.cloudOffered
             val count = if (offered) 4 else 2
             val hosts = devices.filter { it.isExecutionHost }
+            val client by model.client.collectAsState()
+            val online = hosts.filter { it.online }.map { it.id }
+            // The computers' cached lists (no provider probe): what the accounts pages last read.
+            LaunchedEffect(client, online) {
+                val c = client ?: return@LaunchedEffect
+                for (id in online) {
+                    if (DeviceAccountsCache.get(c, id) == null) runCatching { DeviceAccountsCache.load(c, id, force = false) }
+                }
+            }
+            val usage = client?.let { c -> usageSummary(online.mapNotNull { DeviceAccountsCache.get(c, it) }) }
+            val where = if (hosts.isEmpty()) "Agents and their accounts on each device" else "Agents and accounts on ${hosts.size} device${if (hosts.size == 1) "" else "s"}"
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 CloudRow(
                     0, count, "Providers and accounts",
-                    if (hosts.isEmpty()) "Agents and their accounts on each device" else "Agents and accounts on ${hosts.size} device${if (hosts.size == 1) "" else "s"}",
+                    usage?.let { "Usage: $it" } ?: where,
                     leading = { IconTile(ZIcons.Bot) }, onClick = onOpenProviders,
                 )
                 AccessDefaultsRow(model, 1, count)
