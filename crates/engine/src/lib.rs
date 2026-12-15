@@ -65,6 +65,7 @@ pub mod keep_running;
 pub mod heap;
 pub mod managed;
 pub mod mcp_servers;
+mod endpoint_models;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;

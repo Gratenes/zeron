@@ -197,7 +197,10 @@ pub(crate) async fn list_with_lease(
     let root = root.to_path_buf();
     tokio::spawn(async move {
         let _lease = lease.clone();
-        list_inner(&root, harness, force, lease).await
+        let id = harness.id();
+        let levels = harness.reasoning_levels().to_vec();
+        let models = list_inner(&root, harness, force, lease).await?;
+        Ok(crate::endpoint_models::extend(&root, id, &levels, models).await)
     })
     .await
     .map_err(|error| HarnessError::Protocol(format!("model discovery task failed: {error}")))?
