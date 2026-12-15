@@ -203,7 +203,12 @@ pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let scratch = self::mcp::configure_all(&mut cmd, launch.mcp, launch.extra_mcp)?;
-    let proxy_scratch = self::proxy::configure(&mut cmd, launch.run_env)?;
+    // The account proxy redirects Pi's providers; Oh My Pi shares this launcher but not that.
+    let proxy_scratch = if launch.label == "Pi" {
+        self::proxy::configure(&mut cmd, launch.run_env)?
+    } else {
+        None
+    };
     let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
         crate::executable::spawn_error(e, Some(launch.cwd), || {
             crate::executable::binary_hint(launch.exe)
