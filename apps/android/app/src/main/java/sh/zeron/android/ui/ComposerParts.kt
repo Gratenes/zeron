@@ -120,7 +120,8 @@ fun ComposerSurface(
                             .onFocusChanged { focused = it.isFocused }
                             .onPreviewKeyEvent { e ->
                                 val send = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
-                                    e.key == androidx.compose.ui.input.key.Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
+                                    e.key == androidx.compose.ui.input.key.Key.Enter &&
+                                    (e.isCtrlPressed || e.isMetaPressed || enterSendsFrom(e.nativeKeyEvent))
                                 if (send && action != ComposerAction.Stop && model.hasContent) onAction()
                                 send
                             },
@@ -457,3 +458,9 @@ private fun ChoiceRow(choice: MenuChoice, index: Int, count: Int, onClick: () ->
         modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = androidx.compose.material3.ListItemDefaults.SegmentedGap),
     ) { Text(choice.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
+
+/** "Enter sends" is for a real keyboard: on-screen keyboards keep Enter for new lines, and Shift+Enter always does. */
+internal fun enterSendsFrom(e: android.view.KeyEvent): Boolean =
+    enterSends(sh.zeron.android.core.UiPrefs.enterSends, e.isShiftPressed, e.deviceId == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD || e.device?.isVirtual == true)
+
+internal fun enterSends(on: Boolean, shift: Boolean, virtualKeyboard: Boolean): Boolean = on && !shift && !virtualKeyboard

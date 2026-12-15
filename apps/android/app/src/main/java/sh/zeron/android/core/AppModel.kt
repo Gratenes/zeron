@@ -126,7 +126,7 @@ class AppModel(private val app: Application) {
         toasts.tryEmit(Toast(message, action, run))
     }
 
-    private val settings = app.getSharedPreferences("settings", 0)
+    private val settings = app.getSharedPreferences("settings", 0).also(UiPrefs::load)
     private val _appearance = MutableStateFlow(
         Appearance(
             runCatching { ThemeMode.valueOf(settings.getString("theme", "System")!!) }.getOrDefault(ThemeMode.System),
@@ -571,12 +571,12 @@ class AppModel(private val app: Application) {
         get() = when {
             isDemo -> "Demo"
             _client.value == null -> "Signed out"
-            else -> credentials.profile.let { it.name ?: it.email ?: "Signed in" }
+            else -> credentials.profile.let { it.name ?: privateText(it.email) ?: "Signed in" }
         }
 
     val accountDetail: String
         get() = if (isDemo) "Offline demo workspace" else credentials.profile.let { p ->
-            listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
+            listOfNotNull(if (p.name != null) privateText(p.email) else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
         }
 
     private fun handle(event: ClientEvent) {

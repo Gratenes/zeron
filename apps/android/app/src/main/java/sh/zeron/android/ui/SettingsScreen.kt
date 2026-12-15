@@ -160,32 +160,60 @@ fun SettingsScreen(
         }
         section("This phone")
         item {
-            if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                val style by model.voice.selectedStyle.collectAsState()
-                Column {
+            val voiceShown = sh.zeron.android.voice.rememberVoiceVisible(model.voice)
+            val count = if (voiceShown) 3 else 2
+            val hide = sh.zeron.android.core.UiPrefs.hideEmails
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                if (voiceShown) {
+                    val style by model.voice.selectedStyle.collectAsState()
                     SegmentedListItem(
                         onClick = onOpenVoiceSettings,
-                        shapes = segmentedShapes(0, 1),
+                        shapes = segmentedShapes(0, count),
                         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                         leadingContent = { IconTile(sh.zeron.android.R.drawable.zi_microphone) },
                         supportingContent = {
                             Text(style?.let { "Codex voice · ${sh.zeron.android.voice.VoiceController.styleLabel(it)}" } ?: "Codex voice device and style")
                         },
-                        modifier = Modifier.padding(horizontal = 16.dp),
                     ) { Text("Voice") }
                 }
-            }
-        }
-        item {
-            Column {
                 SegmentedListItem(
                     onClick = onOpenPhoneAccess,
-                    shapes = segmentedShapes(0, 1),
+                    shapes = segmentedShapes(count - 2, count),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(sh.zeron.android.R.drawable.zi_smartphone) },
                     supportingContent = { Text("What agents may do on this phone: screen, texts, apps") },
-                    modifier = Modifier.padding(horizontal = 16.dp),
                 ) { Text("Agent phone access") }
+                SegmentedListItem(
+                    onClick = { sh.zeron.android.core.UiPrefs.hideEmails = !hide },
+                    shapes = segmentedShapes(count - 1, count),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    leadingContent = { IconTile(ZIcons.EyeClosed) },
+                    supportingContent = { Text("Shows addresses as j•••@example.com, for screenshots and screen sharing") },
+                    trailingContent = { Switch(hide, { sh.zeron.android.core.UiPrefs.hideEmails = it }) },
+                ) { Text("Hide email addresses") }
+            }
+        }
+        section("Chat")
+        item {
+            val browser = sh.zeron.android.core.UiPrefs.linksInBrowser
+            val enter = sh.zeron.android.core.UiPrefs.enterSends
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                SegmentedListItem(
+                    onClick = { sh.zeron.android.core.UiPrefs.linksInBrowser = !browser },
+                    shapes = segmentedShapes(0, 2),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    leadingContent = { IconTile(ZIcons.Link) },
+                    supportingContent = { Text(if (browser) "Links in chats open in your browser app" else "Links in chats open in a tab inside Zeron") },
+                    trailingContent = { Switch(browser, { sh.zeron.android.core.UiPrefs.linksInBrowser = it }) },
+                ) { Text("Open links in browser app") }
+                SegmentedListItem(
+                    onClick = { sh.zeron.android.core.UiPrefs.enterSends = !enter },
+                    shapes = segmentedShapes(1, 2),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    leadingContent = { IconTile(ZIcons.Keyboard) },
+                    supportingContent = { Text(if (enter) "On a keyboard, Enter sends and Shift+Enter adds a line" else "On a keyboard, Ctrl+Enter sends") },
+                    trailingContent = { Switch(enter, { sh.zeron.android.core.UiPrefs.enterSends = it }) },
+                ) { Text("Enter sends") }
             }
         }
         section("Android Auto")

@@ -254,7 +254,7 @@ private fun CloudAgentRows(
         val count = cloud.accounts[agent.login].orEmpty().size + cloud.accounts[agent.key].orEmpty().size
         val busy = signingIn == agent.login
         val active = cloud.activeAccount(agent)?.let { a ->
-            listOfNotNull(a.email ?: if (a.kind == "key") agent.keyName else null, a.plan).joinToString(" · ").ifEmpty { null }
+            listOfNotNull(sh.zeron.android.core.privateText(a.email) ?: if (a.kind == "key") agent.keyName else null, a.plan).joinToString(" · ").ifEmpty { null }
         }
         CloudRow(
             i, CloudStore.agents.size, agent.name,
@@ -270,7 +270,7 @@ private fun CloudAgentRows(
     }
 }
 
-fun deviceAccountTitle(a: DeviceAccountInfo): String = a.email ?: a.displayName ?: if (a.apiKey) "API key" else "Account"
+fun deviceAccountTitle(a: DeviceAccountInfo): String = sh.zeron.android.core.privateText(a.email) ?: a.displayName ?: if (a.apiKey) "API key" else "Account"
 
 fun accountSummary(active: String?, count: Int, showsNone: Boolean = true): String? = when {
     active != null && count > 1 -> "$active · $count accounts"

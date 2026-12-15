@@ -143,7 +143,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
                 val usage = cloud.usage[key]
                 Account(
                     id = key,
-                    title = a.email ?: a.displayName ?: "${agent.name} account",
+                    title = sh.zeron.android.core.privateText(a.email) ?: a.displayName ?: "${agent.name} account",
                     detail = listOfNotNull(usage?.plan ?: a.plan, a.organization).joinToString(" · ").ifEmpty { null },
                     usage = usage?.windows.orEmpty(),
                     note = if (a.needsReconnect) "Sign in again" else if (usage?.windows?.isNotEmpty() == true) null else cloud.usageErrors[key],

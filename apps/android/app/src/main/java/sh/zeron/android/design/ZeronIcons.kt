@@ -97,6 +97,7 @@ object ZIcons {
     val Fleet = R.drawable.zi_fleet
     val Snooze = R.drawable.zi_snooze
     val Shield = R.drawable.zi_shield
+    val EyeClosed = R.drawable.zi_eye_closed
     val Tune = R.drawable.zi_tuning
     val Select = R.drawable.zi_checklist
     val Menu = R.drawable.zi_menu

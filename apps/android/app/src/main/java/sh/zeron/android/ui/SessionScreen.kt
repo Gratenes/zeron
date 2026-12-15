@@ -113,7 +113,10 @@ internal suspend fun loadChatImage(context: android.content.Context, core: uniff
 internal fun openTranscriptUrl(context: android.content.Context, url: String, openImage: (String) -> Unit, openChat: (String) -> Unit) {
     val uri = Uri.parse(url)
     when (uri.scheme) {
-        "http", "https" -> runCatching { CustomTabsIntent.Builder().build().launchUrl(context, uri) }
+        "http", "https" -> runCatching {
+            if (sh.zeron.android.core.UiPrefs.linksInBrowser) context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            else CustomTabsIntent.Builder().build().launchUrl(context, uri)
+        }
         "zeron-preview" -> uri.getQueryParameter("ref")?.let(openImage)
         "zeron-chat" -> uri.getQueryParameter("id")?.let(openChat)
         else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }

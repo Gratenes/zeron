@@ -131,7 +131,7 @@ fun CloudSettingsScreen(
                 val active = cloud.activeAccount(agent)
                 val detail = when {
                     active != null -> listOfNotNull(
-                        active.email ?: active.displayName ?: if (active.kind == "key") agent.keyName else null,
+                        sh.zeron.android.core.privateText(active.email) ?: active.displayName ?: if (active.kind == "key") agent.keyName else null,
                         active.plan,
                     ).joinToString(" · ").ifEmpty { "Signed in" } + if (active.needsReconnect) " · Sign in again" else ""
                     cloud.hasAccount(agent) -> "No login selected"
