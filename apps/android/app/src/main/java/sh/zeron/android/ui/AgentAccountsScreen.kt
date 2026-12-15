@@ -59,7 +59,11 @@ import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.DeviceAccountInfo
 import uniffi.zeron_core.LoginOptionInfo
 import uniffi.zeron_core.UsageWindowInfo
+import uniffi.zeron_core.agentKeyOptions
+import uniffi.zeron_core.agentKeyTakesBaseUrl
 import uniffi.zeron_core.agentLoginRules
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import kotlin.coroutines.cancellation.CancellationException
 
 private data class Account(
@@ -87,6 +91,9 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
     val client by model.client.collectAsState()
     val cloud = model.cloud
     val rules = remember(target.harness) { agentLoginRules(target.harness) }
+    // API keys the computer's agent can use (none for agents that only sign in).
+    val keyOptions = remember(target.harness) { if (target is AccountsTarget.Device) agentKeyOptions(target.harness) else emptyList() }
+    var renaming by remember { mutableStateOf<Account?>(null) }
     val deviceName = when (target) {
         is AccountsTarget.Cloud -> "Cloud"
         is AccountsTarget.Device -> target.name
@@ -156,7 +163,12 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             logins + keys
         }
         is AccountsTarget.Device -> deviceAccounts.orEmpty().filter { it.harness == target.harness }.map { a ->
-            val option = a.provider?.let { p -> if (rules.options.size > 1) rules.options.firstOrNull { it.provider == p }?.label else null }
+            val option = if (a.apiKey) {
+                // A key says whose it is: "OpenRouter API key".
+                a.provider?.let { p -> keyOptions.firstOrNull { it.provider == p }?.label?.let { "$it API key" } }
+            } else {
+                a.provider?.let { p -> if (rules.options.size > 1) rules.options.firstOrNull { it.provider == p }?.label else null }
+            }
             Account(
                 id = a.id,
                 title = deviceAccountTitle(a),
@@ -178,6 +190,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             rules.options.forEach { add((if (accounts.isEmpty()) it.firstTitle else it.moreTitle) to it) }
         }
         if (target is AccountsTarget.Cloud) add("Add ${target.agent.keyName}" to null)
+        if (target is AccountsTarget.Device && keyOptions.isNotEmpty()) add((if (keyOptions.size == 1) "Add ${keyOptions[0].label} API key" else "Add API key") to null)
     }
 
     fun cloudAccount(a: Account) = a.cloudProvider?.let { p -> cloud.accounts[p]?.firstOrNull { "$p:${it.slot}" == a.id } }
@@ -397,6 +410,7 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
                         activeLabel = if (rotationActive) "Default" else "In use",
                         onSwitch = { activate(a) },
                         onRemove = if (a.switchable && busy == null) ({ removing = a }) else null,
+                        onRename = if (target is AccountsTarget.Device && busy == null) ({ renaming = a }) else null,
                     )
                 }
             }
@@ -446,6 +460,21 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
             run("api-key") { cloud.saveKey(key, target.agent) }
         }
     }
+    if (askKey && target is AccountsTarget.Device) {
+        DeviceApiKeyDialog(keyOptions, remember(target.harness) { agentKeyTakesBaseUrl(target.harness) }, target.name, onDismiss = { askKey = false }) { k ->
+            askKey = false
+            val c = client ?: return@DeviceApiKeyDialog
+            run("api-key") { keep(c.deviceAddApiKey(target.deviceId, target.harness, k.provider, k.key, k.name, k.baseUrl)) }
+        }
+    }
+    renaming?.let { a ->
+        TextPromptDialog("Rename account", a.title, "Rename", ZIcons.Rename, { renaming = null }) { name ->
+            renaming = null
+            val t = target as? AccountsTarget.Device ?: return@TextPromptDialog
+            val c = client ?: return@TextPromptDialog
+            run(a.id) { keep(c.deviceRenameAccount(t.deviceId, t.harness, a.id, name)) }
+        }
+    }
     codeRequest?.let { request ->
         PasteCodeDialog(onDismiss = { request.complete(null) }, onCode = { request.complete(it) })
     }
@@ -473,14 +502,24 @@ fun AgentAccountsScreen(model: AppModel, target: AccountsTarget, signIn: Boolean
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AccountRow(a: Account, harness: String, index: Int, count: Int, busy: Boolean, activeLabel: String = "In use", onSwitch: () -> Unit, onRemove: (() -> Unit)?) {
+private fun AccountRow(
+    a: Account,
+    harness: String,
+    index: Int,
+    count: Int,
+    busy: Boolean,
+    activeLabel: String = "In use",
+    onSwitch: () -> Unit,
+    onRemove: (() -> Unit)?,
+    onRename: (() -> Unit)? = null,
+) {
     val view = LocalView.current
     var menu by remember { mutableStateOf(false) }
     val fixed = !a.active && !a.switchable
     Box {
         SegmentedListItem(
             onClick = { if (!a.active && a.switchable && !busy) onSwitch() },
-            onLongClick = if (onRemove != null) ({
+            onLongClick = if (onRemove != null || onRename != null) ({
                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 menu = true
             }) else null,
@@ -530,6 +569,7 @@ private fun AccountRow(a: Account, harness: String, index: Int, count: Int, busy
                 { menu = false },
                 listOfNotNull(
                     if (!a.active && a.switchable) MenuAction("Switch to this account", ZIcons.Refresh) { onSwitch() } else null,
+                    onRename?.let { MenuAction("Rename…", ZIcons.Rename) { it() } },
                     onRemove?.let { MenuAction("Remove account", ZIcons.Delete, destructive = true) { it() } },
                 ),
             )
@@ -570,6 +610,104 @@ private fun ApiKeyDialog(agent: CloudStore.Agent, onDismiss: () -> Unit, onSave:
             }
         },
         confirmButton = { TextButton(onClick = { onSave(key) }, enabled = key.isNotEmpty()) { Text("Save key") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** What the add-key dialog hands back. */
+private class NewKey(val provider: String, val key: String, val name: String?, val baseUrl: String?)
+
+/** A Base URL the engine takes: https, or http to this machine; blank means the provider's own. */
+internal fun baseUrlProblem(url: String): String? {
+    val u = url.trim()
+    if (u.isEmpty()) return null
+    val lower = u.lowercase()
+    val local = Regex("^http://(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?(/.*)?$")
+    return when {
+        lower.startsWith("https://") && lower.length > "https://".length -> null
+        local.matches(lower) -> null
+        lower.startsWith("http://") -> "Use https, or http only for localhost."
+        else -> "Starts with https://"
+    }
+}
+
+/** An API key for an agent on another computer: which provider, the key, an optional name and Base URL. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun DeviceApiKeyDialog(
+    options: List<uniffi.zeron_core.ApiKeyOptionInfo>,
+    takesBaseUrl: Boolean,
+    deviceName: String,
+    onDismiss: () -> Unit,
+    onSave: (NewKey) -> Unit,
+) {
+    var provider by remember { mutableStateOf(options.first().provider) }
+    var key by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var baseUrl by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val urlProblem = if (takesBaseUrl) baseUrlProblem(baseUrl) else null
+    val label = options.firstOrNull { it.provider == provider }?.label ?: provider
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { ZIcon(ZIcons.Key, null) },
+        title = { Text(if (options.size == 1) "$label API key" else "API key") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("New sessions on $deviceName can use this key instead of a sign-in. It is sent to $deviceName and not kept on this phone.", style = MaterialTheme.typography.bodyMedium)
+                if (options.size > 1) {
+                    Spacer(Modifier.height(12.dp))
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        options.forEach { o ->
+                            androidx.compose.material3.FilterChip(
+                                selected = o.provider == provider,
+                                onClick = { provider = o.provider },
+                                label = { Text(o.label) },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    key, { key = it.trim() },
+                    singleLine = true,
+                    label = { Text("$label key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    name, { name = it },
+                    singleLine = true,
+                    label = { Text("Name (optional)") },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (takesBaseUrl) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        baseUrl, { baseUrl = it.trim() },
+                        singleLine = true,
+                        label = { Text("Base URL (optional)") },
+                        placeholder = { Text("https://…") },
+                        isError = urlProblem != null,
+                        supportingText = { Text(urlProblem ?: "For a proxy or gateway in front of the API.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(NewKey(provider, key, name.trim().ifEmpty { null }, if (takesBaseUrl) baseUrl.trim().ifEmpty { null } else null)) },
+                enabled = key.isNotEmpty() && urlProblem == null,
+            ) { Text("Save key") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
