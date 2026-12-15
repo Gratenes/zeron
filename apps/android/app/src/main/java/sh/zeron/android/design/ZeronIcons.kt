@@ -98,6 +98,8 @@ object ZIcons {
     val Snooze = R.drawable.zi_snooze
     val Shield = R.drawable.zi_shield
     val EyeClosed = R.drawable.zi_eye_closed
+    val Sigma = R.drawable.zi_sigma
+    val TextSize = R.drawable.zi_text_size
     val Tune = R.drawable.zi_tuning
     val Select = R.drawable.zi_checklist
     val Menu = R.drawable.zi_menu

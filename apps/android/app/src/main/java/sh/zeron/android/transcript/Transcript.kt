@@ -96,6 +96,11 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
     val scrollable = rememberScrollableState { px -> -state.scrollBy(-px / d) * d }
     val overscroll = rememberOverscrollEffect()
 
+    val prefs = sh.zeron.android.core.UiPrefs
+    LaunchedEffect(state, prefs.mathRender, prefs.mathFace, prefs.mathSize) {
+        state.engine.setMath(prefs.mathRender, mathFace(prefs.mathFace), prefs.mathSize.toUShort())
+    }
+
     LaunchedEffect(interactions) {
         interactions.interactions.collect { i ->
             when (i) {
@@ -149,7 +154,7 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
     ) {
         val widthDp = maxWidth.value
         val heightDp = maxHeight.value
-        state.setViewport(widthDp, heightDp, density.fontScale)
+        state.setViewport(widthDp, heightDp, density.fontScale * sh.zeron.android.core.UiPrefs.chatTextScale)
         val frame = state.frame ?: return@BoxWithConstraints
         if (frame.styleCount().toInt() != state.fonts.count) state.fonts.update(frame.styles(), d)
 
@@ -369,4 +374,14 @@ private class Veil {
     companion object {
         const val DURATION = 220_000_000L
     }
+}
+
+/** The core's math font for a [sh.zeron.android.core.MATH_FACES] key. */
+private fun mathFace(key: String): uniffi.zeron_core.MathFace = when (key) {
+    "stixTwo" -> uniffi.zeron_core.MathFace.STIX_TWO
+    "computerModern" -> uniffi.zeron_core.MathFace.COMPUTER_MODERN
+    "libertinus" -> uniffi.zeron_core.MathFace.LIBERTINUS
+    "pagella" -> uniffi.zeron_core.MathFace.PAGELLA
+    "euler" -> uniffi.zeron_core.MathFace.EULER
+    else -> uniffi.zeron_core.MathFace.FIRA
 }

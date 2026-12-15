@@ -54,6 +54,26 @@ import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.coreVersion
 import kotlinx.coroutines.launch
 
+/**
+ * One row of Settings, findable by search: drawn in its section's group, or —
+ * `standalone` — as its own group (it pads and shapes itself).
+ */
+private class Setting(
+    val section: String,
+    val title: String,
+    val keywords: String = "",
+    val standalone: Boolean = false,
+    val row: @Composable (index: Int, count: Int) -> Unit,
+)
+
+/** Whether every word of `query` appears in `text` (any case); a blank query matches nothing. */
+internal fun settingMatches(query: String, text: String): Boolean {
+    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return false
+    val hay = text.lowercase()
+    return words.all { it in hay }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsScreen(
@@ -71,9 +91,116 @@ fun SettingsScreen(
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
     val workspace by model.workspace.collectAsState()
+    val client by model.client.collectAsState()
     val devices = workspace?.devices.orEmpty()
+    val hosts = devices.filter { it.isExecutionHost }
+    val online = hosts.filter { it.online }.map { it.id }
+    val cloud = model.cloud
+    val offered = model.cloudOffered
+    val voiceShown = sh.zeron.android.voice.rememberVoiceVisible(model.voice)
+    val prefs = sh.zeron.android.core.UiPrefs
+    LaunchedEffect(Unit) { cloud.refresh() }
+    // The computers' cached lists (no provider probe): what the accounts pages last read.
+    LaunchedEffect(client, online) {
+        val c = client ?: return@LaunchedEffect
+        for (id in online) {
+            if (DeviceAccountsCache.get(c, id) == null) runCatching { DeviceAccountsCache.load(c, id, force = false) }
+        }
+    }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    val settings = buildList {
+        add(Setting("Agents", "Providers and accounts", "agents accounts logins sign in usage limits plan rotation claude codex api keys harnesses") { i, n ->
+            val usage = client?.let { c -> usageSummary(online.mapNotNull { DeviceAccountsCache.get(c, it) }) }
+            val where = if (hosts.isEmpty()) "Agents and their accounts on each device" else "Agents and accounts on ${hosts.size} device${if (hosts.size == 1) "" else "s"}"
+            CloudRow(i, n, "Providers and accounts", usage?.let { "Usage: $it" } ?: where, leading = { IconTile(ZIcons.Bot) }, onClick = onOpenProviders)
+        })
+        add(Setting("Agents", "Access defaults", "permissions approvals plan first mode sandbox new sessions") { i, n -> AccessDefaultsRow(model, i, n) })
+        if (offered) {
+            add(Setting("Agents", "Cloud", "github cloud machines repositories") { i, n ->
+                CloudRow(i, n, "Cloud", cloud.problem?.title ?: cloud.githubAccount?.let { "GitHub @$it" } ?: "Connect GitHub", leading = { IconTile(ZIcons.Cloud) }, onClick = onOpenCloud)
+            })
+            add(Setting("Agents", "Billing", "plan credits subscription payment pricing") { i, n ->
+                val credits = cloud.credits?.let { "${sh.zeron.android.core.CloudStore.credits(it)} credits" }
+                val plan = cloud.billing?.plan?.let { "${it.name} plan" }
+                CloudRow(i, n, "Billing", listOfNotNull(plan, credits).joinToString(" · ").ifEmpty { "Plans and credits" }, leading = { IconTile(ZIcons.Wallet) }, onClick = onOpenBilling)
+            })
+        }
+        add(Setting("Workspace", "Devices", "computers machines fleet online offline") { i, n ->
+            val up = hosts.count { it.online || it.isSelf }
+            CloudRow(i, n, "Devices", if (hosts.isEmpty()) "No computers yet" else "$up of ${hosts.size} online", leading = { IconTile(ZIcons.Fleet) }, onClick = onOpenFleet ?: onOpenProviders)
+        })
+        add(Setting("Workspace", "Projects", "repositories repos folders") { i, n ->
+            val projects = workspace?.let(::fleetProjects).orEmpty()
+            CloudRow(i, n, "Projects", "${projects.size} project${if (projects.size == 1) "" else "s"}", leading = { IconTile(ZIcons.Folder) }, onClick = onOpenFleet ?: onOpenProviders)
+        })
+        add(Setting("Workspace", "Group by project", "sessions list repository home") { i, n ->
+            SwitchRow(i, n, "Group by project", "Recent sessions grouped by repository", ZIcons.Project, groupByProject) { model.setGroupByProject(it) }
+        })
+        add(Setting("Workspace", "Archive idle sessions", "auto archive cleanup old inactive sessions activity days") { i, n -> ArchiveIdleRow(model, i, n) })
+        add(Setting("Workspace", "Archived sessions", "archive restore unarchive delete") { i, n ->
+            CloudRow(i, n, "Archived sessions", (workspace?.archived?.size ?: 0).takeIf { it > 0 }?.let { "$it sessions" }, leading = { IconTile(ZIcons.Archive) }, onClick = onArchived)
+        })
+        if (voiceShown) {
+            add(Setting("This phone", "Voice", "codex voice realtime speech talk style") { i, n ->
+                val style by model.voice.selectedStyle.collectAsState()
+                CloudRow(
+                    i, n, "Voice",
+                    style?.let { "Codex voice · ${sh.zeron.android.voice.VoiceController.styleLabel(it)}" } ?: "Codex voice device and style",
+                    leading = { IconTile(sh.zeron.android.R.drawable.zi_microphone) }, onClick = onOpenVoiceSettings,
+                )
+            })
+        }
+        add(Setting("This phone", "Agent phone access", "permissions screen sms texts apps accessibility control") { i, n ->
+            CloudRow(i, n, "Agent phone access", "What agents may do on this phone: screen, texts, apps", leading = { IconTile(sh.zeron.android.R.drawable.zi_smartphone) }, onClick = onOpenPhoneAccess)
+        })
+        add(Setting("This phone", "Hide email addresses", "privacy screenshots screen sharing mask") { i, n ->
+            SwitchRow(i, n, "Hide email addresses", "Shows addresses as j•••@example.com, for screenshots and screen sharing", ZIcons.EyeClosed, prefs.hideEmails) { prefs.hideEmails = it }
+        })
+        add(Setting("Chat", "Open links in browser app", "links urls chrome custom tabs") { i, n ->
+            SwitchRow(
+                i, n, "Open links in browser app",
+                if (prefs.linksInBrowser) "Links in chats open in your browser app" else "Links in chats open in a tab inside Zeron",
+                ZIcons.Link, prefs.linksInBrowser,
+            ) { prefs.linksInBrowser = it }
+        })
+        add(Setting("Chat", "Enter sends", "keyboard shortcut ctrl enter newline hardware send") { i, n ->
+            SwitchRow(
+                i, n, "Enter sends",
+                if (prefs.enterSends) "On a keyboard, Enter sends and Shift+Enter adds a line" else "On a keyboard, Ctrl+Enter sends",
+                ZIcons.Keyboard, prefs.enterSends,
+            ) { prefs.enterSends = it }
+        })
+        add(Setting("Chat", "Text size", "font size zoom bigger smaller larger accessibility") { i, n -> TextSizeRow(i, n) })
+        add(Setting("Chat", "Math", "latex tex katex formulas equations font typeset") { i, n -> MathRow(i, n) })
+        add(Setting("Android Auto", "Pause music while Zeron talks", "car audio volume music") { i, n ->
+            val pausesMusic by model.carPausesMusic.collectAsState()
+            SwitchRow(i, n, "Pause music while Zeron talks", "Louder: the voice plays at music volume instead of navigation-voice volume", ZIcons.Speaker, pausesMusic) { model.setCarPausesMusic(it) }
+        })
+        add(Setting("Android Auto", "Agent reports in the car", "notifications car alerts read out") { i, n -> CarNotificationsRow(i, n) })
+        add(Setting("Android Auto", "Dictation", "car dictation parakeet speech recognition offline model microphone", standalone = true) { _, _ -> CarDictationSettings(model) })
+        add(Setting("Appearance", "Theme", "dark light mode night system appearance") { i, n -> ThemeRow(model, i, n) })
+        add(Setting("Appearance", "Wallpaper colors", "dynamic color material you palette tint") { i, n ->
+            SwitchRow(i, n, "Wallpaper colors", "Tint Zeron with your wallpaper's palette", ZIcons.Magic, appearance.dynamicColor) {
+                model.setAppearance(appearance.copy(dynamicColor = it))
+            }
+        })
+        add(Setting("Wallpaper", "Wallpaper", "background photo image picture effect blur", standalone = true) { _, _ -> WallpaperSettings(model) })
+        add(Setting("About", "Version", "about build copy core update") { i, n -> VersionRow(model, i, n) })
+        add(Setting("About", if (model.isDemo) "Leave demo" else "Sign out", "sign out log out logout leave account demo") { i, n ->
+            SegmentedListItem(
+                onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
+                shapes = segmentedShapes(i, n),
+                colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
+            ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+        })
+    }
+    val searching = query.isNotBlank()
+    val shown = if (searching) settings.filter { settingMatches(query, "${it.title} ${it.section} ${it.keywords}") } else settings
+
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -88,227 +215,58 @@ fun SettingsScreen(
             }
         }
         item { ScreenHeader("Settings", null) }
-        item {
-            Surface(
-                shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(64.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(model.accountName.take(1).uppercase(), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onPrimary)
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Column {
-                        Text(model.accountName, style = MaterialTheme.typography.titleLargeEmphasized, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(model.accountDetail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-                    }
-                }
-            }
+        item("search") {
+            PickerSearchBar(query, { query = it }, "Search settings", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
-        section("Agents")
-        item {
-            val cloud = model.cloud
-            LaunchedEffect(Unit) { cloud.refresh() }
-            val offered = model.cloudOffered
-            val count = if (offered) 4 else 2
-            val hosts = devices.filter { it.isExecutionHost }
-            val client by model.client.collectAsState()
-            val online = hosts.filter { it.online }.map { it.id }
-            // The computers' cached lists (no provider probe): what the accounts pages last read.
-            LaunchedEffect(client, online) {
-                val c = client ?: return@LaunchedEffect
-                for (id in online) {
-                    if (DeviceAccountsCache.get(c, id) == null) runCatching { DeviceAccountsCache.load(c, id, force = false) }
-                }
-            }
-            val usage = client?.let { c -> usageSummary(online.mapNotNull { DeviceAccountsCache.get(c, it) }) }
-            val where = if (hosts.isEmpty()) "Agents and their accounts on each device" else "Agents and accounts on ${hosts.size} device${if (hosts.size == 1) "" else "s"}"
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                CloudRow(
-                    0, count, "Providers and accounts",
-                    usage?.let { "Usage: $it" } ?: where,
-                    leading = { IconTile(ZIcons.Bot) }, onClick = onOpenProviders,
-                )
-                AccessDefaultsRow(model, 1, count)
-                if (offered) {
-                    CloudRow(2, count, "Cloud", cloud.problem?.title ?: cloud.githubAccount?.let { "GitHub @$it" } ?: "Connect GitHub", leading = { IconTile(ZIcons.Cloud) }, onClick = onOpenCloud)
-                    val credits = cloud.credits?.let { "${sh.zeron.android.core.CloudStore.credits(it)} credits" }
-                    val plan = cloud.billing?.plan?.let { "${it.name} plan" }
-                    CloudRow(3, count, "Billing", listOfNotNull(plan, credits).joinToString(" · ").ifEmpty { "Plans and credits" }, leading = { IconTile(ZIcons.Wallet) }, onClick = onOpenBilling)
-                }
-            }
-        }
-        section("Workspace")
-        item {
-            val hosts = devices.filter { it.isExecutionHost }
-            val online = hosts.count { it.online || it.isSelf }
-            val projects = workspace?.let(::fleetProjects).orEmpty()
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                CloudRow(0, 5, "Devices", if (hosts.isEmpty()) "No computers yet" else "$online of ${hosts.size} online", leading = { IconTile(ZIcons.Fleet) }, onClick = onOpenFleet ?: onOpenProviders)
-                CloudRow(1, 5, "Projects", "${projects.size} project${if (projects.size == 1) "" else "s"}", leading = { IconTile(ZIcons.Folder) }, onClick = onOpenFleet ?: onOpenProviders)
-                SegmentedListItem(
-                    onClick = { model.setGroupByProject(!groupByProject) },
-                    shapes = segmentedShapes(2, 5),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Project) },
-                    supportingContent = { Text("Recent sessions grouped by repository") },
-                    trailingContent = { Switch(groupByProject, { model.setGroupByProject(it) }) },
-                ) { Text("Group by project") }
-                ArchiveIdleRow(model, 3, 5)
-                SegmentedListItem(
-                    onClick = onArchived,
-                    shapes = segmentedShapes(4, 5),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Archive) },
-                    supportingContent = { (workspace?.archived?.size ?: 0).takeIf { it > 0 }?.let { Text("$it sessions") } },
-                    trailingContent = { ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline) },
-                ) { Text("Archived sessions") }
-            }
-        }
-        section("This phone")
-        item {
-            val voiceShown = sh.zeron.android.voice.rememberVoiceVisible(model.voice)
-            val count = if (voiceShown) 3 else 2
-            val hide = sh.zeron.android.core.UiPrefs.hideEmails
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                if (voiceShown) {
-                    val style by model.voice.selectedStyle.collectAsState()
-                    SegmentedListItem(
-                        onClick = onOpenVoiceSettings,
-                        shapes = segmentedShapes(0, count),
-                        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                        leadingContent = { IconTile(sh.zeron.android.R.drawable.zi_microphone) },
-                        supportingContent = {
-                            Text(style?.let { "Codex voice · ${sh.zeron.android.voice.VoiceController.styleLabel(it)}" } ?: "Codex voice device and style")
-                        },
-                    ) { Text("Voice") }
-                }
-                SegmentedListItem(
-                    onClick = onOpenPhoneAccess,
-                    shapes = segmentedShapes(count - 2, count),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(sh.zeron.android.R.drawable.zi_smartphone) },
-                    supportingContent = { Text("What agents may do on this phone: screen, texts, apps") },
-                ) { Text("Agent phone access") }
-                SegmentedListItem(
-                    onClick = { sh.zeron.android.core.UiPrefs.hideEmails = !hide },
-                    shapes = segmentedShapes(count - 1, count),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.EyeClosed) },
-                    supportingContent = { Text("Shows addresses as j•••@example.com, for screenshots and screen sharing") },
-                    trailingContent = { Switch(hide, { sh.zeron.android.core.UiPrefs.hideEmails = it }) },
-                ) { Text("Hide email addresses") }
-            }
-        }
-        section("Chat")
-        item {
-            val browser = sh.zeron.android.core.UiPrefs.linksInBrowser
-            val enter = sh.zeron.android.core.UiPrefs.enterSends
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                SegmentedListItem(
-                    onClick = { sh.zeron.android.core.UiPrefs.linksInBrowser = !browser },
-                    shapes = segmentedShapes(0, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Link) },
-                    supportingContent = { Text(if (browser) "Links in chats open in your browser app" else "Links in chats open in a tab inside Zeron") },
-                    trailingContent = { Switch(browser, { sh.zeron.android.core.UiPrefs.linksInBrowser = it }) },
-                ) { Text("Open links in browser app") }
-                SegmentedListItem(
-                    onClick = { sh.zeron.android.core.UiPrefs.enterSends = !enter },
-                    shapes = segmentedShapes(1, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Keyboard) },
-                    supportingContent = { Text(if (enter) "On a keyboard, Enter sends and Shift+Enter adds a line" else "On a keyboard, Ctrl+Enter sends") },
-                    trailingContent = { Switch(enter, { sh.zeron.android.core.UiPrefs.enterSends = it }) },
-                ) { Text("Enter sends") }
-            }
-        }
-        section("Android Auto")
-        item {
-            val pausesMusic by model.carPausesMusic.collectAsState()
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                SegmentedListItem(
-                    onClick = { model.setCarPausesMusic(!pausesMusic) },
-                    shapes = segmentedShapes(0, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Speaker) },
-                    supportingContent = { Text("Louder: the voice plays at music volume instead of navigation-voice volume") },
-                    trailingContent = { Switch(pausesMusic, { model.setCarPausesMusic(it) }) },
-                ) { Text("Pause music while Zeron talks") }
-                CarNotificationsRow()
-            }
-        }
-        item { CarDictationSettings(model) }
-        section("Appearance")
-        item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Surface(shape = segmentedShapes(0, 2).shape, color = cardColor()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Theme", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-                            val modes = listOf(
-                                Triple(ThemeMode.System, "System", ZIcons.Monitor),
-                                Triple(ThemeMode.Light, "Light", ZIcons.Sun),
-                                Triple(ThemeMode.Dark, "Dark", ZIcons.Moon),
-                            )
-                            modes.forEachIndexed { index, (mode, label, icon) ->
-                                ToggleButton(
-                                    checked = appearance.mode == mode,
-                                    onCheckedChange = { model.setAppearance(appearance.copy(mode = mode)) },
-                                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                                    shapes = when (index) {
-                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                    },
-                                ) {
-                                    ZIcon(icon, null, Modifier.size(ToggleButtonDefaults.IconSize))
-                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                                    Text(label)
-                                }
-                            }
+        if (!searching) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(32.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(64.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(model.accountName.take(1).uppercase(), style = MaterialTheme.typography.headlineSmallEmphasized, color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(model.accountName, style = MaterialTheme.typography.titleLargeEmphasized, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(model.accountDetail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
                         }
                     }
                 }
-                SegmentedListItem(
-                    onClick = { model.setAppearance(appearance.copy(dynamicColor = !appearance.dynamicColor)) },
-                    shapes = segmentedShapes(1, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Magic) },
-                    supportingContent = { Text("Tint Zeron with your wallpaper's palette") },
-                    trailingContent = { Switch(appearance.dynamicColor, { model.setAppearance(appearance.copy(dynamicColor = it)) }) },
-                ) { Text("Wallpaper colors") }
+            }
+        } else if (shown.isEmpty()) {
+            item {
+                Text(
+                    "No settings match “${query.trim()}”",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                )
             }
         }
-        section("Wallpaper")
-        item { WallpaperSettings(model) }
-        section("About")
-        item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                val context = androidx.compose.ui.platform.LocalContext.current
-                val app = androidx.compose.runtime.remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
-                SegmentedListItem(
-                    onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString("Zeron for Android $app · core ${coreVersion()}"))
-                        model.toast("Version copied")
-                    },
-                    shapes = segmentedShapes(0, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Info) },
-                    supportingContent = { Text("Zeron for Android $app · core ${coreVersion()} · tap to copy") },
-                ) { Text("Version") }
-                SegmentedListItem(
-                    onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
-                    shapes = segmentedShapes(1, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+        for ((title, rows) in shown.groupBy { it.section }) {
+            section(title)
+            // Runs of grouped rows share one card stack; a standalone setting draws its own.
+            val runs = mutableListOf<List<Setting>>()
+            for (s in rows) {
+                if (s.standalone || runs.lastOrNull()?.first()?.standalone != false) runs += listOf(s) else runs[runs.lastIndex] = runs.last() + s
+            }
+            for (run in runs) {
+                item {
+                    if (run.first().standalone) {
+                        run.first().row(0, 1)
+                    } else {
+                        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                            run.forEachIndexed { i, s -> s.row(i, run.size) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -329,6 +287,70 @@ fun SettingsScreen(
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** A setting that's on or off: the whole row toggles it. */
+@Composable
+private fun SwitchRow(index: Int, count: Int, title: String, detail: String, icon: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+    SegmentedListItem(
+        onClick = { onChange(!checked) },
+        shapes = segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        leadingContent = { IconTile(icon) },
+        supportingContent = { Text(detail) },
+        trailingContent = { Switch(checked, onChange) },
+    ) { Text(title) }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ThemeRow(model: AppModel, index: Int, count: Int) {
+    val appearance by model.appearance.collectAsState()
+    Surface(shape = segmentedShapes(index, count).shape, color = cardColor()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Theme", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                val modes = listOf(
+                    Triple(ThemeMode.System, "System", ZIcons.Monitor),
+                    Triple(ThemeMode.Light, "Light", ZIcons.Sun),
+                    Triple(ThemeMode.Dark, "Dark", ZIcons.Moon),
+                )
+                modes.forEachIndexed { i, (mode, label, icon) ->
+                    ToggleButton(
+                        checked = appearance.mode == mode,
+                        onCheckedChange = { model.setAppearance(appearance.copy(mode = mode)) },
+                        modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                        shapes = when (i) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        },
+                    ) {
+                        ZIcon(icon, null, Modifier.size(ToggleButtonDefaults.IconSize))
+                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                        Text(label)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VersionRow(model: AppModel, index: Int, count: Int) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = androidx.compose.runtime.remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
+    CloudRow(
+        index, count, "Version", "Zeron for Android $app · core ${coreVersion()} · tap to copy",
+        leading = { IconTile(ZIcons.Info) },
+        trailing = {},
+        onClick = {
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString("Zeron for Android $app · core ${coreVersion()}"))
+            model.toast("Version copied")
+        },
+    )
 }
 
 private fun LazyListScope.section(title: String) {
@@ -458,7 +480,7 @@ private fun CarDictationSettings(model: AppModel) {
  * (Android has no agent push yet), so it is asked for here, where it is used.
  */
 @Composable
-private fun CarNotificationsRow() {
+private fun CarNotificationsRow(index: Int = 1, count: Int = 2) {
     val context = androidx.compose.ui.platform.LocalContext.current
     fun granted() = android.os.Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -477,7 +499,7 @@ private fun CarNotificationsRow() {
                 ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
         },
-        shapes = segmentedShapes(1, 2),
+        shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
         leadingContent = { IconTile(ZIcons.Chat) },
         supportingContent = { Text(if (allowed) "On · agent reports are read out in the car" else "Off · allow notifications so agent reports reach the car") },
@@ -534,6 +556,57 @@ private fun ArchiveIdleRow(model: AppModel, index: Int, count: Int) {
                 MenuSection("Archive idle sessions", sh.zeron.android.core.ARCHIVE_AFTER_DAYS.map { d ->
                     MenuChoice(sh.zeron.android.core.archiveAfterLabel(d), d == days) { model.setArchiveAfterDays(d) }
                 }),
+            ))
+        }
+    }
+}
+
+/** Chat text size, on top of the system's font size. */
+@Composable
+private fun TextSizeRow(index: Int, count: Int) {
+    val prefs = sh.zeron.android.core.UiPrefs
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Box {
+        CloudRow(
+            index, count, "Text size",
+            "${sh.zeron.android.core.chatTextScaleLabel(prefs.chatTextScale)} · messages and replies in chats",
+            leading = { IconTile(ZIcons.TextSize) },
+            onClick = { open = true },
+        )
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            ChoiceMenu(open, { open = false }, listOf(
+                MenuSection("Text size in chats", sh.zeron.android.core.CHAT_TEXT_SCALES.map { s ->
+                    MenuChoice(sh.zeron.android.core.chatTextScaleLabel(s), s == prefs.chatTextScale) { prefs.chatTextScale = s }
+                }),
+            ))
+        }
+    }
+}
+
+/** How chats typeset math: on or TeX source, the font, the size (iOS's Math settings). */
+@Composable
+private fun MathRow(index: Int, count: Int) {
+    val prefs = sh.zeron.android.core.UiPrefs
+    var open by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Box {
+        CloudRow(
+            index, count, "Math",
+            if (prefs.mathRender) "${sh.zeron.android.core.mathFaceLabel(prefs.mathFace)} · ${prefs.mathSize}%" else "Shown as TeX source",
+            leading = { IconTile(ZIcons.Sigma) },
+            onClick = { open = true },
+        )
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            ChoiceMenu(open, { open = false }, searchable = false, sections = listOfNotNull(
+                MenuSection("Math in chats", listOf(
+                    MenuChoice("Typeset", prefs.mathRender, "Formulas like \\frac{a}{b} drawn as math") { prefs.mathRender = true },
+                    MenuChoice("TeX source", !prefs.mathRender, "The formula as the agent wrote it") { prefs.mathRender = false },
+                )),
+                if (prefs.mathRender) MenuSection("Font", sh.zeron.android.core.MATH_FACES.map { f ->
+                    MenuChoice(sh.zeron.android.core.mathFaceLabel(f), f == prefs.mathFace, sh.zeron.android.core.mathFaceDetail(f)) { prefs.mathFace = f }
+                }) else null,
+                if (prefs.mathRender) MenuSection("Size", sh.zeron.android.core.MATH_SIZES.map { p ->
+                    MenuChoice("$p%", p == prefs.mathSize) { prefs.mathSize = p }
+                }) else null,
             ))
         }
     }
