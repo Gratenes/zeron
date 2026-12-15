@@ -4,6 +4,7 @@
  "antigravity-stops-when-idle": 0.97,
  "chat-account-picker": 0.75,
  "claude-200k": 0.51,
+ "claude-endpoint-models": 0.97,
  "claude-foreign-verdict-recheck": 0.97,
  "claude-identity-refresh-gap": 0.84,
  "claude-limit-relaunch-new-account": 0.85,

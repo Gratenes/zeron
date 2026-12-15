@@ -664,3 +664,15 @@ markers = [
 ]
 rust = [["zeron-engine", "a_stored_scope_list_without_offline_access_is_mended_at_sign_in"], ["zeron-engine", "discovered_scopes_adds_offline_access_the_server_offers"], ["zeron-engine", "dynamic_registration_names_the_scopes_it_will_ask_for"]]
 
+
+[[feature]]
+id = "claude-endpoint-models"
+title = "Claude Code with an API-key account on a custom base URL offers the endpoint's GET /v1/models list (cached, fail-soft, Claude effort levels), plus per-device extra-models.json, so create_chat(s) accepts proxy model ids"
+owner = "Zeron Management (8a6897a4)"
+branch = "cc-endpoint-models"
+commits = ["e53d10751"]
+markers = [
+  ["crates/engine/src/model_catalogs.rs", 'endpoint_models::extend\('],
+  ["crates/engine/src/endpoint_models.rs", 'fn active_claude_endpoint'],
+]
+rust = [["zeron-engine", "endpoint_models_join_the_builtins_with_claude_effort_levels"], ["zeron-engine", "a_failing_endpoint_leaves_the_builtin_catalog"], ["zeron-engine", "the_list_is_fetched_with_the_key_paged_and_cached"]]
