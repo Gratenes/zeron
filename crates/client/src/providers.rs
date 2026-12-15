@@ -324,6 +324,68 @@ impl Client {
         .await
     }
 
+    /// `AddAgentApiKey`: save an API key as one of `harness`'s accounts on
+    /// that computer. `provider` is one of [`zeron_proto::providers::api_key_options`];
+    /// `base_url` (Claude Code only) points the key at another Anthropic-compatible
+    /// endpoint. The computer checks the key (and the URL) and says what's wrong.
+    pub async fn device_add_api_key(
+        &self,
+        device_id: &str,
+        harness: &str,
+        provider: &str,
+        key: &str,
+        name: Option<&str>,
+        base_url: Option<&str>,
+    ) -> Result<AgentAccountsSnapshot> {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        let base_url = base_url.map(str::trim).filter(|u| !u.is_empty());
+        if key.trim().is_empty() {
+            return Err(ClientError::InvalidArgument("empty key".into()));
+        }
+        if self.inner.is_demo() {
+            let id = format!("demo-key-{}", lock(&DEMO_KEYS).len() + 1);
+            lock(&DEMO_KEYS).push((
+                id,
+                harness.to_owned(),
+                provider.to_owned(),
+                name.map(str::to_owned),
+            ));
+        }
+        let mut params =
+            serde_json::json!({ "harness": harness, "provider": provider, "key": key.trim() });
+        if let Some(name) = name {
+            params["name"] = name.into();
+        }
+        if let Some(url) = base_url {
+            params["baseUrl"] = url.into();
+        }
+        self.accounts_call(device_id, zeron_rpc::methods::ADD_AGENT_API_KEY, params)
+            .await
+    }
+
+    /// `RenameAgentAccount`: the name an account (an API key) shows under.
+    pub async fn device_rename_account(
+        &self,
+        device_id: &str,
+        harness: &str,
+        account_id: &str,
+        name: &str,
+    ) -> Result<AgentAccountsSnapshot> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ClientError::InvalidArgument("empty account name".into()));
+        }
+        if self.inner.is_demo() {
+            lock(&DEMO_NAMES).insert(account_id.to_owned(), name.to_owned());
+        }
+        self.accounts_call(
+            device_id,
+            zeron_rpc::methods::RENAME_AGENT_ACCOUNT,
+            serde_json::json!({ "harness": harness, "accountId": account_id, "name": name }),
+        )
+        .await
+    }
+
     async fn accounts_call(
         &self,
         device_id: &str,
@@ -376,6 +438,10 @@ static DEMO_DISABLED: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Def
 static DEMO_ACTIVE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 static DEMO_FORGOTTEN: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 static DEMO_ROTATION: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+/// Demo API keys added: (id, harness, provider, name).
+static DEMO_KEYS: LazyLock<Mutex<Vec<(String, String, String, Option<String>)>>> =
+    LazyLock::new(Default::default);
+static DEMO_NAMES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 pub(crate) fn with_demo_toggles(demo: bool, mut list: Vec<HarnessInfo>) -> Vec<HarnessInfo> {
     if demo {
@@ -433,6 +499,27 @@ fn demo_accounts() -> AgentAccountsSnapshot {
         ),
         account("demo-codex-1", HarnessId::Codex, "you@acme.dev", "Plus"),
     ];
+    for (id, harness, provider, name) in lock(&DEMO_KEYS).iter() {
+        let Ok(harness) = serde_json::from_value::<HarnessId>(serde_json::json!(harness)) else {
+            continue;
+        };
+        accounts.push(AgentAccount {
+            email: None,
+            plan_label: None,
+            usage_windows: Vec::new(),
+            display_name: name.clone(),
+            auth_kind: Some(AgentAuthKind::ApiKey),
+            provider: Some(provider.clone()),
+            ..account(id, harness, "", "")
+        });
+    }
+    let names = lock(&DEMO_NAMES);
+    for a in &mut accounts {
+        if let Some(name) = names.get(&a.id) {
+            a.display_name = Some(name.clone());
+        }
+    }
+    drop(names);
     let forgotten = lock(&DEMO_FORGOTTEN);
     accounts.retain(|a| !forgotten.contains(&a.id));
     let active = lock(&DEMO_ACTIVE);

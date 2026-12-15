@@ -187,6 +187,37 @@ pub fn agent_login_rules(harness: String) -> AgentLoginRules {
     }
 }
 
+/// A model provider whose API key an agent can run on.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ApiKeyOptionInfo {
+    pub provider: String,
+    pub label: String,
+}
+
+/// The API keys `harness` can be given on a computer (empty: none).
+#[uniffi::export]
+pub fn agent_key_options(harness: String) -> Vec<ApiKeyOptionInfo> {
+    let Ok(id) = serde_json::from_value::<zeron_proto::HarnessId>(serde_json::json!(harness))
+    else {
+        return Vec::new();
+    };
+    zeron_proto::providers::api_key_options(id)
+        .into_iter()
+        .map(|o| ApiKeyOptionInfo {
+            provider: o.provider.to_owned(),
+            label: o.label.to_owned(),
+        })
+        .collect()
+}
+
+/// Whether `harness`'s API keys can point at another endpoint (a base URL):
+/// Claude Code's, for Anthropic-compatible gateways and proxies.
+#[uniffi::export]
+pub fn agent_key_takes_base_url(harness: String) -> bool {
+    serde_json::from_value::<zeron_proto::HarnessId>(serde_json::json!(harness))
+        .is_ok_and(|id| id == zeron_proto::HarnessId::ClaudeCode)
+}
+
 fn accounts(snapshot: zeron_proto::AgentAccountsSnapshot) -> Vec<DeviceAccountInfo> {
     let rotation = snapshot.rotation;
     snapshot
@@ -253,6 +284,51 @@ impl CoreClient {
         on_runtime(async move {
             client
                 .device_activate_account(&device_id, &harness, &account_id)
+                .await
+        })
+        .await
+        .map(accounts)
+    }
+
+    /// Save an API key (optionally named, and for Claude Code optionally
+    /// on another endpoint) as one of `harness`'s accounts on `device_id`.
+    pub async fn device_add_api_key(
+        &self,
+        device_id: String,
+        harness: String,
+        provider: String,
+        key: String,
+        name: Option<String>,
+        base_url: Option<String>,
+    ) -> CoreResult<Vec<DeviceAccountInfo>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .device_add_api_key(
+                    &device_id,
+                    &harness,
+                    &provider,
+                    &key,
+                    name.as_deref(),
+                    base_url.as_deref(),
+                )
+                .await
+        })
+        .await
+        .map(accounts)
+    }
+
+    pub async fn device_rename_account(
+        &self,
+        device_id: String,
+        harness: String,
+        account_id: String,
+        name: String,
+    ) -> CoreResult<Vec<DeviceAccountInfo>> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .device_rename_account(&device_id, &harness, &account_id, &name)
                 .await
         })
         .await

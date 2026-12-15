@@ -303,6 +303,15 @@ impl CoreClient {
         Ok(self.client.delete_project(&space_id)?)
     }
 
+    pub fn rename_device(&self, device_id: String, name: String) -> CoreResult<()> {
+        Ok(self.client.rename_device(&device_id, &name)?)
+    }
+
+    /// Refused for this phone, a Cloud machine, or a computer that's online.
+    pub fn remove_device(&self, device_id: String) -> CoreResult<()> {
+        Ok(self.client.remove_device(&device_id)?)
+    }
+
     pub async fn switch_session_ref(&self, chat_id: String, reference: RepoRef) -> CoreResult<()> {
         let client = self.client.clone();
         on_runtime(async move { client.switch_session_ref(&chat_id, reference.into()).await }).await

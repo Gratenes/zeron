@@ -1310,6 +1310,53 @@ impl Client {
         }
     }
 
+    /// Names a computer for the whole workspace (the desktop's Devices page, `renameDevice`).
+    pub fn rename_device(&self, device_id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ClientError::InvalidArgument("empty device name".into()));
+        }
+        if self
+            .inner
+            .registry_write(|doc| doc.rename_device(device_id, name))?
+        {
+            Ok(())
+        } else {
+            Err(ClientError::NotFound(device_id.to_owned()))
+        }
+    }
+
+    /// Drops a computer from the workspace under the engine's `removeDevice` rules: not
+    /// this phone, not a Cloud machine, and not one that's online (it would just come back).
+    pub fn remove_device(&self, device_id: &str) -> Result<()> {
+        if device_id == self.device_id() {
+            return Err(ClientError::InvalidArgument("this_device".into()));
+        }
+        let workspace = self.workspace();
+        let device = workspace
+            .device(device_id)
+            .ok_or_else(|| ClientError::NotFound(device_id.to_owned()))?;
+        let cloud = zeron_proto::is_cloud_device(&device.id, &device.platform)
+            || device.capabilities.iter().any(|c| {
+                c == zeron_proto::CLOUD_SESSION_CAPABILITY
+                    || c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY
+            });
+        if cloud {
+            return Err(ClientError::InvalidArgument("cloud_device".into()));
+        }
+        if device.online {
+            return Err(ClientError::InvalidArgument("device_online".into()));
+        }
+        if self
+            .inner
+            .registry_write(|doc| doc.delete_device(device_id))?
+        {
+            Ok(())
+        } else {
+            Err(ClientError::NotFound(device_id.to_owned()))
+        }
+    }
+
     pub fn delete_project(&self, space_id: &str) -> Result<()> {
         let mut cloud_chats = Vec::new();
         let deleted = self.inner.registry_write(|doc| {

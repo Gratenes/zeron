@@ -709,3 +709,29 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
 
     assert!(session.composer().live.can_interrupt);
 }
+
+#[test]
+fn devices_rename_and_only_offline_ones_are_removed() {
+    let (client, _dir) = demo(fast());
+    let name = |id: &str| client.workspace().device(id).map(|d| d.name.clone());
+
+    client.rename_device("dev-mac", "  Work laptop ").unwrap();
+    wait_for("the rename", Duration::from_secs(5), || {
+        name("dev-mac").as_deref() == Some("Work laptop")
+    });
+    assert!(client.rename_device("dev-mac", "   ").is_err());
+    assert!(client.rename_device("dev-gone", "x").is_err());
+
+    // Online, or this phone: refused, and still listed.
+    assert!(client.workspace().device("dev-mac").unwrap().online);
+    assert!(client.remove_device("dev-mac").is_err());
+    assert!(client.remove_device("ios-test").is_err());
+    assert!(name("dev-mac").is_some());
+
+    // The offline Mac Studio goes.
+    assert!(!client.workspace().device("dev-studio").unwrap().online);
+    client.remove_device("dev-studio").unwrap();
+    wait_for("the removal", Duration::from_secs(5), || {
+        name("dev-studio").is_none()
+    });
+}
