@@ -848,6 +848,28 @@ class AppModel(private val app: Application) {
         toast(if (ids.size == 1) "Project removed" else "Project removed from ${ids.size} devices")
     }
 
+    fun renameDevice(id: String, name: String) {
+        val c = _client.value ?: return
+        try {
+            c.renameDevice(id, name)
+        } catch (e: Exception) {
+            Log.w("Zeron", "rename device failed", e)
+            toast("Couldn't rename it")
+        }
+    }
+
+    /** Drops an offline computer from the workspace; its sessions stay. */
+    fun removeDevice(id: String, name: String) {
+        val c = _client.value ?: return
+        try {
+            c.removeDevice(id)
+            toast("Removed $name")
+        } catch (e: Exception) {
+            Log.w("Zeron", "remove device failed", e)
+            toast(removeDeviceError(e.message.orEmpty()))
+        }
+    }
+
     fun row(id: String): SessionRow? = _client.value?.sessionRow(id)
 
     fun delete(id: String) = attempt("delete") {
@@ -1075,3 +1097,11 @@ data class NewSessionDraft(
 fun NewSessionDraft.inProject(id: String, projects: List<ProjectView>?): NewSessionDraft =
     if (id == projectId) this
     else copy(projectId = id, hostId = null, branch = null, cloud = projects?.firstOrNull { it.id == id }?.isCloud == true)
+
+/** Why the core refused to remove a device, in words (its reasons are codes). */
+internal fun removeDeviceError(message: String): String = when {
+    "device_online" in message -> "It's online, so it would come right back. Quit Zeron on it first."
+    "cloud_device" in message -> "Cloud machines are managed on the Cloud page."
+    "this_device" in message -> "This phone can't remove itself."
+    else -> "Couldn't remove it"
+}

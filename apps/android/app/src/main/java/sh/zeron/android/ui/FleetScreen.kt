@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,7 +135,7 @@ fun FleetScreen(
             item("h-devices") { FleetSection("Devices", devices.size) }
             itemsIndexed(devices, key = { _, d -> "device/${d.id}" }) { i, d ->
                 Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-                    DeviceRow(d, running[d.id] ?: 0, i, devices.size) { onOpenDevice(d) }
+                    DeviceRow(model, d, running[d.id] ?: 0, i, devices.size) { onOpenDevice(d) }
                 }
             }
             item("h-projects") { FleetSection("Projects", projects.size, action = "New project", onAction = onNewProject) }
@@ -158,12 +159,23 @@ private fun FleetSection(title: String, count: Int, action: String? = null, onAc
     }
 }
 
+/** A device; long-press to rename it, or — offline and not this phone — remove it (the desktop's Devices page). */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DeviceRow(d: DeviceView, running: Int, index: Int, count: Int, onClick: () -> Unit) {
+private fun DeviceRow(model: AppModel, d: DeviceView, running: Int, index: Int, count: Int, onClick: () -> Unit) {
     val online = d.online || d.isSelf
     val scheme = MaterialTheme.colorScheme
+    var menu by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var renaming by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var removing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box {
     SegmentedListItem(
         onClick = onClick,
+        onLongClick = {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            menu = true
+        },
         shapes = segmentedShapes(index, count),
         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
         modifier = Modifier.alpha(if (online) 1f else 0.62f),
@@ -190,6 +202,33 @@ private fun DeviceRow(d: DeviceView, running: Int, index: Int, count: Int, onCli
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(9.dp).clip(CircleShape).background(if (online) successColor() else scheme.outlineVariant))
         }
+    }
+    ActionMenu(
+        menu,
+        { menu = false },
+        listOfNotNull(
+            MenuAction("Rename…", ZIcons.Rename) { renaming = true },
+            if (!online) MenuAction("Remove from workspace", ZIcons.Delete, destructive = true) { removing = true } else null,
+        ),
+    )
+    }
+    if (renaming) {
+        TextPromptDialog("Rename device", d.name, "Rename", ZIcons.Rename, { renaming = false }) { model.renameDevice(d.id, it) }
+    }
+    if (removing) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = false },
+            icon = { ZIcon(ZIcons.Delete, null) },
+            title = { Text("Remove “${d.name}”?") },
+            text = { Text("It disappears from your devices everywhere. Its sessions and projects stay, so you can still read them, and nothing on the computer itself is deleted. If Zeron opens on it again, it comes back.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    removing = false
+                    model.removeDevice(d.id, d.name)
+                }) { Text("Remove device", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { removing = false }) { Text("Cancel") } },
+        )
     }
 }
 

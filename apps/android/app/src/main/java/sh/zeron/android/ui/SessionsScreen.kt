@@ -834,7 +834,11 @@ fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (String) -> U
 
 @Composable
 fun TextPromptDialog(title: String, current: String, confirm: String, icon: Int, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var text by remember { mutableStateOf(current) }
+    // The whole name starts selected, so typing replaces it (the cursor otherwise sits before it).
+    var field by remember {
+        mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(current, androidx.compose.ui.text.TextRange(0, current.length)))
+    }
+    val text = field.text
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
@@ -843,7 +847,7 @@ fun TextPromptDialog(title: String, current: String, confirm: String, icon: Int,
         title = { Text(title) },
         text = {
             OutlinedTextField(
-                text, { text = it },
+                field, { field = it },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.focusRequester(focus),
