@@ -12,6 +12,7 @@ pub mod error;
 pub mod events;
 mod host_stream;
 mod live;
+pub mod mcp;
 pub mod phone_host;
 pub mod provider_login;
 pub mod providers;

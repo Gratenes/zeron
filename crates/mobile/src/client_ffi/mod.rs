@@ -1,4 +1,6 @@
 mod cloud;
+mod mcp;
+pub use mcp::McpServerInfo;
 pub(crate) mod companions;
 mod phone;
 pub use phone::*;
