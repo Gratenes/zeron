@@ -141,8 +141,8 @@ pub(crate) mod geom {
     pub const NOTICE_BUTTON: f32 = 32.0;
     pub const NOTICE_BUTTON_W: f32 = 80.0;
     pub const IMAGE: f32 = 260.0;
-    pub const VIDEO_W: f32 = 300.0;
-    pub const VIDEO_MAX_H: f32 = 400.0;
+    pub const VIDEO_MAX_W: f32 = 640.0;
+    pub const VIDEO_MAX_H: f32 = 440.0;
     pub const WORKING: f32 = 36.0;
     pub const VISUAL_LOADING: f32 = 18.0;
 }
@@ -1121,6 +1121,7 @@ pub(crate) fn place_row(
                         mime_type: video.mime_type.clone(),
                         bytes: video.bytes,
                         duration_ms: video.duration_ms,
+                        aspect: video_aspect(video),
                     },
                     (x, top, w, h),
                     None,
@@ -1285,18 +1286,20 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
     }
 }
 
-/// Fork (inline video): a video's box in the transcript, in the clip's aspect when known.
+/// Fork (inline video): a video's box in the transcript. It spans the message width (up to a
+/// cap on wide screens) in the clip's aspect; a clip taller than `VIDEO_MAX_H` keeps the full
+/// width and is letterboxed by the widget, so portrait phone videos don't shrink to a sliver.
 pub(crate) fn video_box(px: Px, cw: f32, video: &zeron_proto::VideoInfo) -> (f32, f32) {
-    use geom::{VIDEO_MAX_H, VIDEO_W};
-    let aspect = match (video.width, video.height) {
+    use geom::{VIDEO_MAX_H, VIDEO_MAX_W};
+    let w = px.v(VIDEO_MAX_W).min(cw);
+    (w, (w / video_aspect(video)).min(px.v(VIDEO_MAX_H)))
+}
+
+/// Fork (inline video): width over height, clamped to what the transcript can show; 16:9 when
+/// the clip's size isn't known.
+pub(crate) fn video_aspect(video: &zeron_proto::VideoInfo) -> f32 {
+    match (video.width, video.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(0.5, 2.4),
         _ => 16.0 / 9.0,
-    };
-    let mut w = px.v(VIDEO_W).min(cw);
-    let mut h = w / aspect;
-    if h > px.v(VIDEO_MAX_H) {
-        h = px.v(VIDEO_MAX_H);
-        w = h * aspect;
     }
-    (w, h)
 }

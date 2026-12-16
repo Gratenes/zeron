@@ -178,7 +178,8 @@ pub enum WidgetKind {
     ToolStatus { running: bool, failed: bool },
     Image { reference: String },
     /// Fork (inline video): a poster the reader taps to stream `path` from the chat's device.
-    Video { poster: String, path: String, mime_type: String, bytes: u64, duration_ms: Option<u64> },
+    /// `aspect` is the clip's width over height; the box is letterboxed when it's narrower.
+    Video { poster: String, path: String, mime_type: String, bytes: u64, duration_ms: Option<u64>, aspect: f32 },
     Working { since_ms: Option<i64>, streaming: bool },
     Spinner,
     Detail { title: String },

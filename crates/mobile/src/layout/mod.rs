@@ -122,6 +122,25 @@ impl FrameRow {
     }
 }
 
+/// Fork (media viewer): one image or video in a transcript. `reference` is the image, or the
+/// video's poster, as `TranscriptActions.loadImage` takes it; `row` is the transcript row it's in.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MediaItem {
+    pub row: u64,
+    pub reference: String,
+    pub video: Option<MediaVideo>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MediaVideo {
+    pub path: String,
+    pub mime_type: String,
+    pub bytes: u64,
+    pub duration_ms: Option<u64>,
+    /// Width over height, 16:9 when the clip's size isn't known.
+    pub aspect: f32,
+}
+
 #[derive(uniffi::Object)]
 pub struct LayoutFrame {
     revision: u64,
@@ -225,6 +244,36 @@ impl LayoutFrame {
             }
             out.push_str(&r.core.copy_text);
             last = Some(&r.core.entry_id);
+        }
+        out
+    }
+
+    /// Fork (media viewer): every image and video in the transcript, in reading order, so the
+    /// fullscreen viewer can page between them. Images the user attached come first within
+    /// their message, as the bubble shows them.
+    pub fn media(&self) -> Vec<MediaItem> {
+        let mut out = Vec::new();
+        for r in &self.rows {
+            match &r.core.content {
+                rows::Content::User(u) => out.extend(u.images.iter().map(|reference| MediaItem {
+                    row: r.core.key,
+                    reference: reference.clone(),
+                    video: None,
+                })),
+                rows::Content::Image { reference } => out.push(MediaItem { row: r.core.key, reference: reference.clone(), video: None }),
+                rows::Content::Video { poster, video } => out.push(MediaItem {
+                    row: r.core.key,
+                    reference: poster.clone(),
+                    video: Some(MediaVideo {
+                        path: video.path.clone(),
+                        mime_type: video.mime_type.clone(),
+                        bytes: video.bytes,
+                        duration_ms: video.duration_ms,
+                        aspect: rows::video_aspect(video),
+                    }),
+                }),
+                _ => {}
+            }
         }
         out
     }

@@ -1554,7 +1554,88 @@ fn a_shown_video_is_a_poster_widget_in_the_clips_aspect() {
         .collect();
     assert_eq!(videos.len(), 3, "{videos:?}");
     let (wide, tall, unknown) = (videos[0], videos[1], videos[2]);
+    assert!(wide.0 > 340.0, "a video spans the message width: {wide:?}");
     assert!((wide.0 / wide.1 - 16.0 / 9.0).abs() < 0.02, "{wide:?}");
-    assert!(tall.1 > tall.0 && tall.1 <= 400.0 + 0.5, "a portrait clip is capped in height: {tall:?}");
+    assert_eq!(tall.0, wide.0, "a portrait clip keeps the full width and is letterboxed");
+    assert!((tall.1 - 440.0).abs() < 0.5, "a portrait clip is capped in height: {tall:?}");
     assert!((unknown.0 / unknown.1 - 16.0 / 9.0).abs() < 0.02, "16:9 when the size isn't known: {unknown:?}");
+
+    let media = frame.media();
+    assert_eq!(media.len(), 3);
+    let aspects: Vec<f32> = media.iter().map(|m| m.video.as_ref().expect("a video").aspect).collect();
+    assert!((aspects[0] - 16.0 / 9.0).abs() < 0.01 && (aspects[1] - 9.0 / 16.0).abs() < 0.01, "{aspects:?}");
+    assert!(media.iter().all(|m| m.reference == "/u/img_a-image.jpg"));
+}
+
+#[test]
+fn a_wide_screen_caps_a_videos_width() {
+    let mut w = worker(1200.0);
+    w.input = TranscriptInput {
+        entries: vec![Arc::new(SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Image {
+                id: "v".into(),
+                path: "/u/p.jpg".into(),
+                name: "clip.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                video: Some(zeron_proto::VideoInfo {
+                    path: "/u/v.mp4".into(),
+                    mime_type: "video/mp4".into(),
+                    bytes: 1,
+                    duration_ms: None,
+                    width: Some(1920),
+                    height: Some(1080),
+                }),
+            }],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let video = (0..frame.row_count())
+        .filter_map(|i| frame.display(i))
+        .flat_map(|d| d.widgets.into_iter())
+        .find(|w| matches!(w.kind, display::WidgetKind::Video { .. }))
+        .expect("a video widget");
+    assert!((video.w - 640.0).abs() < 0.5 && (video.h - 360.0).abs() < 0.5, "{} x {}", video.w, video.h);
+}
+
+#[test]
+fn media_lists_attached_and_shown_images_in_reading_order() {
+    let mut w = worker(390.0);
+    let user = SessionMessageEntry {
+        id: "u".into(),
+        role: MessageRole::User,
+        parts: vec![MessagePart::Text {
+            id: "t".into(),
+            text: "look\n\nAttached images (local files — open them to view):\n- /u/one.png\n- /u/two.png".into(),
+        }],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    let reply = SessionMessageEntry {
+        id: "a".into(),
+        role: MessageRole::Assistant,
+        parts: vec![
+            MessagePart::Text { id: "t".into(), text: "here".into() },
+            MessagePart::Image { id: "i3".into(), path: "/u/three.png".into(), name: "three.png".into(), mime_type: "image/png".into(), video: None },
+        ],
+        created_at: 1,
+        device_id: String::new(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    w.input = TranscriptInput { entries: vec![Arc::new(user), Arc::new(reply)], ..Default::default() };
+    let frame = w.pass();
+    let refs: Vec<String> = frame.media().into_iter().map(|m| m.reference).collect();
+    assert_eq!(refs, ["/u/one.png", "/u/two.png", "/u/three.png"]);
 }
