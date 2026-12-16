@@ -4,41 +4,53 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -52,7 +64,6 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +110,14 @@ object VideoCache {
 }
 
 fun videoCacheKey(source: VideoSource, path: String, bytes: Long) = "${source.key}|$path|$bytes"
+
+/**
+ * The cache key of the clip the media viewer is playing. A card stops fetching that clip ahead
+ * while it plays, so the two don't both pull it over the relay.
+ */
+object VideoPlaying {
+    var key by mutableStateOf<String?>(null)
+}
 
 /** Whether the phone is on an unmetered network (Wi-Fi, Ethernet): only then do videos fetch on their own. */
 fun unmetered(context: Context): Boolean {
@@ -222,26 +241,60 @@ class RangeDataSource(source: VideoSource, path: String, size: Long) : BaseDataS
 }
 
 @OptIn(UnstableApi::class)
-private fun cachedFactory(context: Context, source: VideoSource, path: String, bytes: Long, key: String): CacheDataSource.Factory =
+internal fun cachedFactory(context: Context, source: VideoSource, path: String, bytes: Long, key: String): CacheDataSource.Factory =
     CacheDataSource.Factory()
         .setCache(VideoCache.get(context))
         .setCacheKeyFactory { key }
         .setUpstreamDataSourceFactory(DataSource.Factory { RangeDataSource(source, path, bytes) })
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-private fun videoUri(path: String): Uri = Uri.Builder().scheme("zeron-video").path(path).build()
+internal fun videoUri(path: String): Uri = Uri.Builder().scheme("zeron-video").path(path).build()
 
-private fun durationLabel(ms: Long): String {
-    val s = ms / 1000
-    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+/** A player for one chat video, reading through the cache and then the relay. */
+@OptIn(UnstableApi::class)
+internal fun videoPlayer(context: Context, source: VideoSource, path: String, mimeType: String, bytes: Long): ExoPlayer {
+    val key = videoCacheKey(source, path, bytes)
+    return ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(cachedFactory(context, source, path, bytes, key)))
+        .setSeekBackIncrementMs(MediaFormat.SKIP_MS)
+        .setSeekForwardIncrementMs(MediaFormat.SKIP_MS)
+        .build()
+        .apply {
+            setMediaItem(MediaItem.Builder().setUri(videoUri(path)).setCustomCacheKey(key).setMimeType(mimeType).build())
+            prepare()
+        }
 }
 
-private fun sizeLabel(bytes: Long): String = when {
-    bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1048576.0)
-    else -> "${(bytes + 1023) / 1024} KB"
+/**
+ * Copies a whole chat video into [out], from the cache where it has the bytes and over the
+ * relay for the rest (which it caches too). Blocking; [progress] gets the fraction done.
+ */
+@OptIn(UnstableApi::class)
+internal fun copyVideo(context: Context, source: VideoSource, path: String, bytes: Long, out: java.io.OutputStream, progress: (Float) -> Unit) {
+    val key = videoCacheKey(source, path, bytes)
+    val data = cachedFactory(context, source, path, bytes, key).createDataSource()
+    data.open(DataSpec.Builder().setUri(videoUri(path)).setKey(key).build())
+    try {
+        val buffer = ByteArray(64 * 1024)
+        var done = 0L
+        while (true) {
+            if (Thread.interrupted()) throw InterruptedIOException()
+            val n = data.read(buffer, 0, buffer.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out.write(buffer, 0, n)
+            done += n
+            progress(if (bytes > 0) (done.toFloat() / bytes).coerceAtMost(1f) else 0f)
+        }
+    } finally {
+        data.close()
+    }
 }
 
-/** Fork (inline video): a poster that plays the clip in place when tapped. */
+/**
+ * Fork (inline video): a chat video as a card the width of the message: the poster, a play
+ * button, and the clip's length and size. A clip of another shape (a portrait phone video) sits
+ * over a blurred copy of itself. Tapping opens the media viewer, which plays it.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoWidget(kind: WidgetKind.Video, w: Widget, actions: TranscriptActions) {
@@ -249,124 +302,134 @@ fun VideoWidget(kind: WidgetKind.Video, w: Widget, actions: TranscriptActions) {
     val source = actions.video
     val bytes = kind.bytes.toLong()
     val key = source?.let { videoCacheKey(it, kind.path, bytes) }
-    var playing by rememberSaveable(kind.path) { mutableStateOf(false) }
-    var failed by remember(kind.path) { mutableStateOf<String?>(null) }
     // The poster is a small still; if a metered link defers it, the dark frame with its
     // play button stands in, and a tap still plays.
     val poster by produceState<ChatImage?>(null, kind.poster) {
         value = (actions.loadImage(kind.poster, false) as? ImageLoad.Ready)?.image
     }
-    val cached by produceState(0L, key, playing) {
-        if (key == null) return@produceState
+    // On Wi-Fi the clip fetches ahead into the cache, so it starts at once when opened.
+    var fetched by remember(key) { mutableStateOf<Float?>(null) }
+    val open = key != null && VideoPlaying.key == key
+    LaunchedEffect(key, open) {
+        if (key == null || open || !unmetered(context)) return@LaunchedEffect
         val cache = VideoCache.get(context)
-        value = withContext(Dispatchers.IO) { cache.getCachedBytes(key, 0, bytes) }
-        if (value < bytes && !playing && unmetered(context)) {
-            val upstream = cachedFactory(context, source, kind.path, bytes, key).createDataSource()
-            val spec = DataSpec.Builder().setUri(videoUri(kind.path)).setKey(key).build()
-            val writer = CacheWriter(upstream, spec, null) { _, done, _ -> value = done }
-            try {
-                runInterruptible(Dispatchers.IO) { writer.cache() }
-            } catch (e: IOException) {
-                // Fetched on tap instead.
-            } finally {
-                writer.cancel()
+        if (withContext(Dispatchers.IO) { cache.getCachedBytes(key, 0, bytes) } >= bytes) return@LaunchedEffect
+        val upstream = cachedFactory(context, source, kind.path, bytes, key).createDataSource()
+        val spec = DataSpec.Builder().setUri(videoUri(kind.path)).setKey(key).build()
+        val writer = CacheWriter(upstream, spec, null) { _, done, _ -> fetched = if (bytes > 0) done.toFloat() / bytes else null }
+        try {
+            runInterruptible(Dispatchers.IO) { writer.cache() }
+        } catch (e: IOException) {
+            // Fetched when opened instead.
+        } finally {
+            writer.cancel()
+            fetched = null
+        }
+    }
+    val boxAspect = if (w.h > 0) w.w / w.h else 16f / 9f
+    val compact = w.w < 220
+    Box(
+        Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0E0E12))
+            .clickable(onClickLabel = "Play video") { actions.openImage(kind.poster) }
+            .semantics { contentDescription = "Video, " + listOfNotNull(kind.durationMs?.let { MediaFormat.duration(it.toLong()) }, MediaFormat.size(bytes)).joinToString(", ") },
+        contentAlignment = Alignment.Center,
+    ) {
+        poster?.let { image ->
+            val painter = rememberChatImagePainter(image, maxSide = 1024)
+            if (MediaFormat.letterboxed(boxAspect, kind.aspect)) {
+                Image(painter, null, Modifier.fillMaxSize().blur(28.dp), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+                Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else {
+                Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(72.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f)))),
+        )
+        PlayDisc(size = if (compact) 48.dp else 64.dp, progress = fetched)
+        Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            kind.durationMs?.let { VideoChip(MediaFormat.duration(it.toLong()), mono = true) }
+            VideoChip(fetched?.let { "Loading · ${(it * 100).toInt()}%" } ?: MediaFormat.size(bytes))
+            Spacer(Modifier.weight(1f))
+            if (!compact) {
+                Text(
+                    MediaFormat.name(kind.path),
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
             }
         }
     }
-    val radius = if (minOf(w.w, w.h) > 120) 14.dp else 12.dp
-    Box(
-        Modifier.fillMaxSize().clip(RoundedCornerShape(radius)).background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (playing && source != null && key != null) {
-            InlinePlayer(context, source, kind, key) { failed = it; playing = false }
-        } else {
-            poster?.let { Image(rememberChatImagePainter(it, maxSide = 1024), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            Box(
-                Modifier.fillMaxSize().clickable(enabled = source != null, onClickLabel = "Play video") {
-                    failed = null
-                    playing = true
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(52.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                    Canvas(Modifier.size(20.dp).semantics { contentDescription = "Play" }) {
-                        val p = Path().apply {
-                            moveTo(size.width * 0.18f, 0f)
-                            lineTo(size.width, size.height / 2)
-                            lineTo(size.width * 0.18f, size.height)
-                            close()
-                        }
-                        drawPath(p, Color.White)
-                    }
-                }
-            }
-            val parts = buildList {
-                kind.durationMs?.let { add(durationLabel(it.toLong())) }
-                add(sizeLabel(bytes))
-                if (cached in 1 until bytes) add("${cached * 100 / bytes}%")
-                failed?.let { add(it) }
-            }
-            Text(
-                parts.joinToString(" · "),
-                color = Color.White,
-                fontSize = 11.sp,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+}
+
+/** The white play button on a video, with a ring while the clip fetches ahead. */
+@Composable
+internal fun PlayDisc(size: Dp, progress: Float? = null, playing: Boolean = false, modifier: Modifier = Modifier) {
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().shadow(12.dp, CircleShape).clip(CircleShape).background(Color.White.copy(alpha = 0.96f)),
+            contentAlignment = Alignment.Center,
+        ) { PlayGlyph(playing, Color(0xFF15131C), Modifier.size(size * 0.36f)) }
+        if (progress != null) {
+            CircularProgressIndicator(
+                progress = { progress.coerceIn(0.02f, 1f) },
+                modifier = Modifier.fillMaxSize().padding(3.dp),
+                color = Color(0xFF8B7CF6),
+                trackColor = Color.Transparent,
+                strokeWidth = 3.dp,
             )
         }
     }
 }
 
-@OptIn(UnstableApi::class)
+/** A filled play triangle, or a pause glyph when [playing]. */
 @Composable
-private fun InlinePlayer(context: Context, source: VideoSource, kind: WidgetKind.Video, key: String, onError: (String) -> Unit) {
-    val player = remember(key) {
-        val factory = cachedFactory(context, source, kind.path, kind.bytes.toLong(), key)
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(factory))
-            .build()
-            .apply {
-                setMediaItem(
-                    MediaItem.Builder()
-                        .setUri(videoUri(kind.path))
-                        .setCustomCacheKey(key)
-                        .setMimeType(kind.mimeType)
-                        .build(),
-                )
-                prepare()
-                playWhenReady = true
+internal fun PlayGlyph(playing: Boolean, color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        if (playing) {
+            val bar = size.width * 0.3f
+            val r = CornerRadius(bar * 0.3f)
+            drawRoundRect(color, Offset(size.width * 0.12f, 0f), Size(bar, size.height), r)
+            drawRoundRect(color, Offset(size.width * 0.88f - bar, 0f), Size(bar, size.height), r)
+        } else {
+            val p = Path().apply {
+                moveTo(size.width * 0.2f, size.height * 0.04f)
+                lineTo(size.width * 0.98f, size.height / 2)
+                lineTo(size.width * 0.2f, size.height * 0.96f)
+                close()
             }
-    }
-    DisposableEffect(player) {
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                onError("Couldn't play")
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
+            drawPath(p, color)
+            drawPath(p, color, style = Stroke(size.width * 0.1f, join = StrokeJoin.Round))
         }
     }
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                useController = true
-                setShowNextButton(false)
-                setShowPreviousButton(false)
-                this.player = player
-                contentDescription = "Video player"
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
+}
+
+@Composable
+private fun VideoChip(text: String, mono: Boolean = false) {
+    Text(
+        text,
+        color = Color.White,
+        style = MaterialTheme.typography.labelSmall.let { if (mono) it.copy(fontFamily = sh.zeron.android.design.GeistMono) else it },
+        fontSize = 11.sp,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
     )
-    LaunchedEffect(player) { player.play() }
 }

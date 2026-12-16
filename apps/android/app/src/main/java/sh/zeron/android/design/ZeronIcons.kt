@@ -100,6 +100,12 @@ object ZIcons {
     val EyeClosed = R.drawable.zi_eye_closed
     val Sigma = R.drawable.zi_sigma
     val TextSize = R.drawable.zi_text_size
+    val SeekBack = R.drawable.zi_seek_back
+    val SeekForward = R.drawable.zi_seek_forward
+    val VolumeOn = R.drawable.zi_volume_loud
+    val VolumeOff = R.drawable.zi_volume_mute
+    val Save = R.drawable.zi_download
+    val Rotate = R.drawable.zi_screen_rotate
     val Tune = R.drawable.zi_tuning
     val Select = R.drawable.zi_checklist
     val Menu = R.drawable.zi_menu
