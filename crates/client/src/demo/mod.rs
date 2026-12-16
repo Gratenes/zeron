@@ -1239,10 +1239,7 @@ impl DemoHost {
         offset: u64,
         length: u64,
     ) -> Result<crate::client::VideoRange> {
-        if path != transcripts::DEMO_VIDEO {
-            return Err(ClientError::NotFound(path.to_owned()));
-        }
-        let bytes = transcripts::DEMO_VIDEO_BYTES;
+        let bytes = transcripts::demo_video_bytes(path).ok_or_else(|| ClientError::NotFound(path.to_owned()))?;
         let size = bytes.len() as u64;
         let start = offset.min(size);
         let end = start

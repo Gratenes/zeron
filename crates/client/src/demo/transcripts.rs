@@ -290,12 +290,43 @@ pub(crate) const DEMO_IMAGES: &[(&str, u32, u32, u32)] = &[
     ("/Users/dev/.zeron/uploads/scroll-tall.png", 400, 800, 2),
     ("/Users/dev/.zeron/uploads/square.png", 600, 600, 3),
     (DEMO_VIDEO_POSTER, 320, 180, 4),
+    (DEMO_PORTRAIT_POSTER, 180, 320, 5),
 ];
 
 /// Fork (inline video): a shown video in the demo transcript, served from `clip.mp4`.
 pub(crate) const DEMO_VIDEO_POSTER: &str = "/Users/dev/.zeron/uploads/img_demo-image.png";
 pub(crate) const DEMO_VIDEO: &str = "/Users/dev/.zeron/uploads/img_demo-video.mp4";
 pub(crate) const DEMO_VIDEO_BYTES: &[u8] = include_bytes!("clip.mp4");
+pub(crate) const DEMO_PORTRAIT_POSTER: &str = "/Users/dev/.zeron/uploads/img_demo-portrait.png";
+pub(crate) const DEMO_PORTRAIT_VIDEO: &str = "/Users/dev/.zeron/uploads/veil-on-phone.mp4";
+pub(crate) const DEMO_PORTRAIT_VIDEO_BYTES: &[u8] = include_bytes!("clip-portrait.mp4");
+
+/// The bytes of a demo video, by its path on the demo computer.
+pub(crate) fn demo_video_bytes(path: &str) -> Option<&'static [u8]> {
+    match path {
+        DEMO_VIDEO => Some(DEMO_VIDEO_BYTES),
+        DEMO_PORTRAIT_VIDEO => Some(DEMO_PORTRAIT_VIDEO_BYTES),
+        _ => None,
+    }
+}
+
+/// A portrait phone recording, served from `clip-portrait.mp4`.
+fn demo_portrait_video(id: &str) -> MessagePart {
+    MessagePart::Image {
+        id: id.into(),
+        path: DEMO_PORTRAIT_POSTER.into(),
+        name: "veil-on-phone.png".into(),
+        mime_type: "image/png".into(),
+        video: Some(zeron_proto::VideoInfo {
+            path: DEMO_PORTRAIT_VIDEO.into(),
+            mime_type: "video/mp4".into(),
+            bytes: DEMO_PORTRAIT_VIDEO_BYTES.len() as u64,
+            duration_ms: Some(3_000),
+            width: Some(180),
+            height: Some(320),
+        }),
+    }
+}
 
 fn demo_video(id: &str) -> MessagePart {
     MessagePart::Image {
@@ -547,6 +578,8 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     None,
                 ),
                 text("t0", CJK_REPLY),
+                text("t1", "Recorded on the phone, with the Japanese sample streaming in:"),
+                demo_portrait_video("v2"),
             ],
         ),
         user("m5", now - 120_000, "Ship it and open the PR."),

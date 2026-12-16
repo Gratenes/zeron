@@ -735,3 +735,18 @@ fn devices_rename_and_only_offline_ones_are_removed() {
         name("dev-studio").is_none()
     });
 }
+
+#[test]
+fn demo_videos_read_in_ranges_and_unknown_paths_are_refused() {
+    let (client, _dir) = demo(fast());
+    let rt = zeron_client::runtime::shared();
+    let read = |path: &str, offset: u64, length: u64| rt.block_on(client.read_video_range("dev-mac", "chat", path, offset, length));
+    for path in ["/Users/dev/.zeron/uploads/img_demo-video.mp4", "/Users/dev/.zeron/uploads/veil-on-phone.mp4"] {
+        let head = read(path, 0, 1024).unwrap();
+        assert_eq!((head.offset, head.data.len()), (0, 1024), "{path}");
+        assert_eq!(&head.data[4..8], b"ftyp", "{path} is an MP4");
+        let tail = read(path, head.size - 10, 1024).unwrap();
+        assert_eq!((tail.offset, tail.data.len()), (head.size - 10, 10), "{path}: a read stops at the end");
+    }
+    assert!(read("/etc/passwd", 0, 16).is_err());
+}
