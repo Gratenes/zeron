@@ -212,10 +212,10 @@ fun SessionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
-    var viewing by remember { mutableStateOf<ChatImage?>(null) }
+    var viewing by remember { mutableStateOf<MediaGallery?>(null) }
     val actions = remember(chatId) {
         suspend fun load(ref: String, tapped: Boolean): ImageLoad = loadChatImage(context, core, handle.composer().host.deviceId, ref, tapped)
-        val open: (String) -> Unit = { ref -> scope.launch { (load(ref, true) as? ImageLoad.Ready)?.let { viewing = it.image } } }
+        val open: (String) -> Unit = { ref -> viewing = MediaGallery.open(transcript.frame?.media().orEmpty(), ref) }
         TranscriptActions(
             openUrl = { url -> openTranscriptUrl(context, url, open) { id -> if (id != chatId) onOpenChat(id) } },
             loadImage = ::load,
@@ -419,7 +419,7 @@ fun SessionScreen(
         }
     }
 
-    viewing?.let { ImageViewer(it) { viewing = null } }
+    viewing?.let { MediaViewer(it, actions.loadImage, actions.video) { viewing = null } }
 
     if (showCompanions) {
         CompanionsSheet(

@@ -118,7 +118,7 @@ fun SubagentScreen(
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var viewing by remember { mutableStateOf<sh.zeron.android.transcript.ChatImage?>(null) }
+    var viewing by remember { mutableStateOf<MediaGallery?>(null) }
     var sheet by remember { mutableStateOf<TextSheet?>(null) }
     val actions = remember(docId) {
         // A subagent runs on its parent chat's computer: images and files are read from there.
@@ -126,7 +126,7 @@ fun SubagentScreen(
             val device = model.row(rootChatId)?.deviceId ?: return ImageLoad.Failed
             return loadChatImage(context, core, device, ref, tapped)
         }
-        val open: (String) -> Unit = { ref -> scope.launch { (load(ref, true) as? ImageLoad.Ready)?.let { viewing = it.image } } }
+        val open: (String) -> Unit = { ref -> viewing = MediaGallery.open(transcript.frame?.media().orEmpty(), ref) }
         TranscriptActions(
             openUrl = { url -> openTranscriptUrl(context, url, open, onOpenChat) },
             loadImage = ::load,
@@ -157,7 +157,7 @@ fun SubagentScreen(
         }
         SubagentStatusBar(state, detail, spawn?.startedAtMs, Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp))
     }
-    viewing?.let { ImageViewer(it) { viewing = null } }
+    viewing?.let { MediaViewer(it, actions.loadImage, null) { viewing = null } }
     sheet?.let { s -> TextSheetView(s) { sheet = null } }
 }
 
