@@ -1,6 +1,7 @@
 package sh.zeron.android.transcript
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -32,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -40,6 +40,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -340,8 +345,9 @@ fun VideoWidget(kind: WidgetKind.Video, w: Widget, actions: TranscriptActions) {
         poster?.let { image ->
             val painter = rememberChatImagePainter(image, maxSide = 1024)
             if (MediaFormat.letterboxed(boxAspect, kind.aspect)) {
-                Image(painter, null, Modifier.fillMaxSize().blur(28.dp), contentScale = ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+                val backdrop = remember(image) { backdrop(image.still) }
+                Image(BitmapPainter(backdrop, filterQuality = FilterQuality.Low), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
                 Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             } else {
                 Image(painter, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -375,6 +381,19 @@ fun VideoWidget(kind: WidgetKind.Video, w: Widget, actions: TranscriptActions) {
             }
         }
     }
+}
+
+/**
+ * A blurred stand-in for [still]: the poster shrunk to a few pixels across, which smooth
+ * upscaling turns into a soft wash. Made once, so it costs nothing per frame (a RenderEffect blur
+ * redraws with the transcript, and isn't there before Android 12).
+ */
+private fun backdrop(still: ImageBitmap): ImageBitmap {
+    val source = still.asAndroidBitmap()
+    val w = 12
+    val h = maxOf(1, w * source.height / maxOf(1, source.width))
+    val mid = Bitmap.createScaledBitmap(source, w * 6, h * 6, true)
+    return Bitmap.createScaledBitmap(mid, w, h, true).also { if (mid !== source) mid.recycle() }.asImageBitmap()
 }
 
 /** The white play button on a video, with a ring while the clip fetches ahead. */
