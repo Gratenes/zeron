@@ -249,13 +249,13 @@ impl LayoutFrame {
     }
 
     /// Fork (media viewer): every image and video in the transcript, in reading order, so the
-    /// fullscreen viewer can page between them. Images the user attached come first within
-    /// their message, as the bubble shows them.
+    /// fullscreen viewer can page between them. In a user's message, images named in the text
+    /// come first, then the ones under it, as the bubble shows them.
     pub fn media(&self) -> Vec<MediaItem> {
         let mut out = Vec::new();
         for r in &self.rows {
             match &r.core.content {
-                rows::Content::User(u) => out.extend(u.images.iter().map(|reference| MediaItem {
+                rows::Content::User(u) => out.extend(u.previews.iter().chain(&u.images).map(|reference| MediaItem {
                     row: r.core.key,
                     reference: reference.clone(),
                     video: None,

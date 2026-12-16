@@ -62,6 +62,8 @@ pub(crate) fn next_version() -> u64 {
 pub(crate) struct UserBubble {
     pub sender: Option<PText>,
     pub text: PText,
+    /// Images named inline in the text ("[Image 1]"), in reading order; they open from the text.
+    pub previews: Vec<String>,
     pub images: Vec<String>,
     pub files: Vec<(String, PText)>,
     pub pending: bool,
@@ -616,6 +618,7 @@ impl RowBuilder {
             })
             .collect();
         let text = prepare_user_text(ctx, parsed.text.trim(), style, lh, &previews);
+        let previews: Vec<String> = previews.into_iter().map(|(_, path)| path).collect();
         let body = zeron_proto::attachment_mentions::attachment_mention_prompt(&parsed.text);
         let (msize, mlh) = TYPE.small;
         let mstyle = ctx.typo.style(Family::Sans, Weight::Medium, false, msize);
@@ -649,6 +652,7 @@ impl RowBuilder {
             content: Content::User(UserBubble {
                 sender,
                 text,
+                previews,
                 images,
                 files,
                 pending,

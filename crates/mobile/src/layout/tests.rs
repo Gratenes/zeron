@@ -1613,7 +1613,7 @@ fn media_lists_attached_and_shown_images_in_reading_order() {
         role: MessageRole::User,
         parts: vec![MessagePart::Text {
             id: "t".into(),
-            text: "look\n\nAttached images (local files — open them to view):\n- /u/one.png\n- /u/two.png".into(),
+            text: "look at [Image 1](zeron-image:1)\n\nAttached images (local files — open them to view):\n- /u/ab12cd34-Image_1.png\n- /u/one.png\n- /u/two.png".into(),
         }],
         created_at: 0,
         device_id: String::new(),
@@ -1637,5 +1637,5 @@ fn media_lists_attached_and_shown_images_in_reading_order() {
     w.input = TranscriptInput { entries: vec![Arc::new(user), Arc::new(reply)], ..Default::default() };
     let frame = w.pass();
     let refs: Vec<String> = frame.media().into_iter().map(|m| m.reference).collect();
-    assert_eq!(refs, ["/u/one.png", "/u/two.png", "/u/three.png"]);
+    assert_eq!(refs, ["/u/ab12cd34-Image_1.png", "/u/one.png", "/u/two.png", "/u/three.png"]);
 }
