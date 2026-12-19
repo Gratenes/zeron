@@ -91,6 +91,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", features = ["webview2"] }
+# Background videos (src/video_wallpaper.rs): Media Foundation; the
+# window minimized (Win32_UI_Accessibility above).
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libdbus-sys = { version = "0.2.7", features = ["vendored"] }
