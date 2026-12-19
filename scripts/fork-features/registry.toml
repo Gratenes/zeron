@@ -496,7 +496,7 @@ commits = []
 markers = [
   ["apps/zgx/src/main.rs", 'const LOAD_BUDGET'],
   ["apps/zgx/src/main.rs", 'limits\(script_limits\(\)\)'],
-  ["apps/zgx/src/main.rs", 'load: LOAD_BUDGET'],
+  ["apps/zgx/src/main.rs", 'load: Some\(LOAD_BUDGET\)'],
 ]
 rust = [["zeron-zgx", "a_window_s_load_budget_is_five_seconds"]]
 
