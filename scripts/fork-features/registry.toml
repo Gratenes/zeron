@@ -30,9 +30,9 @@ base = "origin/main"
 # box drawing in zgx-terminal, the panic banner that clears itself). A merge
 # that brings upstream's pin back changes this line in Cargo.toml: check.py
 # fails until the new pin is shown to carry them and this is updated.
-zgx_pin = "491a2b3806285639965fa81b5b10407c4262b296"
-# (Gratenes/zgx pc-local-72036e0f: upstream 72036e0f9 + the five commits below, in order.)
-zgx_pin_carries = ["bc8a0838", "4116aeba", "e62284ca", "4db55ca4", "491a2b38"]
+zgx_pin = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609"
+# (Gratenes/zgx pc-local-95de3415: upstream 95de34156 + our four commits below, in order; the hidden-window maximize one is upstream's own 84140dc9 now.)
+zgx_pin_carries = ["7d45492b", "84140dc9", "94095a02", "dbbce567", "b2348e00"]
 
 # ---------------------------------------------------------------- zgx (the app)
 
