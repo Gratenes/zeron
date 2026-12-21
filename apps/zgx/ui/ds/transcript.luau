@@ -35,7 +35,7 @@ export type Message = {
 	started: number?,
 	worked: number?,
 	turn_from: number?,
-	waiting: ("sending" | "working" | "failed")?,
+	waiting: ("sending" | "working" | "queued" | "failed")?,
 	since: number?,
 	compact: { Block }?,
 	from: string?,
@@ -454,12 +454,12 @@ end
 local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
 	local function said(): TurnLine?
 		local m = row:get()
-		return if turn_state and m.waiting and m.waiting ~= "failed" then turn_state(m, m.waiting == "sending") else nil
+		return if turn_state and m.waiting and m.waiting ~= "failed" and m.waiting ~= "queued" then turn_state(m, m.waiting == "sending") else nil
 	end
 	return ui.presence(function(): string?
 		local w = row:get().waiting
-		if w == "failed" then
-			return "failed"
+		if w == "failed" or w == "queued" then
+			return w
 		end
 		local s = if w then said() else nil
 		return if s and s.step then "step" elseif s then "said" elseif w then "waiting" else nil
@@ -491,6 +491,17 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 						local s = said()
 						return s and s.summary
 					end,
+				},
+			}
+		end
+		if kind == "queued" then
+			return ui.row {
+				w_full = true,
+				mt = "$space.4",
+				ui.text {
+					locale.t("ds.transcript.queued_next_step"),
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
 				},
 			}
 		end

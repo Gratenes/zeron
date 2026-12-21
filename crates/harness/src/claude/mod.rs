@@ -890,9 +890,6 @@ impl Harness for ClaudeHarness {
     fn stops_turn_in_place(&self) -> bool {
         true
     }
-    fn steer_stops_tool(&self) -> bool {
-        true
-    }
     fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && Self::launch_args(live) == Self::launch_args(next)
@@ -1491,7 +1488,6 @@ async fn run_session(session: Session) {
     let mut pending_steers = std::collections::VecDeque::new();
     let mut reconfigures = 0u64;
     let mut mode_switches = 0u64;
-    let mut open_tools = std::collections::HashSet::new();
     let mut steering_open = true;
     let mut interrupted = false;
     let mut interrupt_sent = false;
@@ -1737,16 +1733,6 @@ async fn run_session(session: Session) {
                         stdin.replay = None;
                     }
                     for ev in events {
-                        match &ev {
-                            AgentEvent::ToolCall { id, .. } => {
-                                open_tools.insert(id.clone());
-                            }
-                            AgentEvent::ToolResult { id, .. } => {
-                                open_tools.remove(id);
-                            }
-                            AgentEvent::Done { .. } => open_tools.clear(),
-                            _ => {}
-                        }
                         let is_done = matches!(ev, AgentEvent::Done { .. });
                         let boundary = if commands.reported {
                             commands.waiting()
@@ -1858,7 +1844,6 @@ async fn run_session(session: Session) {
                     let line = wire::steer_message_line_with_images(
                         &apply_ultrathink(config.reasoning, &msg.prompt),
                         &id,
-                        open_tools.is_empty(),
                         &images,
                     );
                     pending_steers.push_back(id.clone());
@@ -1917,7 +1902,6 @@ async fn run_session(session: Session) {
                     if event_tx.send(Ok(done)).await.is_err() {
                         break 'main;
                     }
-                    open_tools.clear();
                     turn_open = false;
                     stop_done_at = Some(tokio::time::Instant::now());
                     active_since_stop = false;
@@ -2259,6 +2243,14 @@ fn updated_input_with_answers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_steer_lets_the_running_tool_finish() {
+        let harness = ClaudeHarness::new();
+        assert!(harness.supports_steering());
+        assert_eq!(harness.steering_mode(), SteeringMode::StepBoundary);
+        assert!(!harness.steer_stops_tool());
+    }
 
     #[test]
     fn probe_timeout_says_what_the_cli_printed_without_its_secrets() {

@@ -548,6 +548,8 @@ pub struct Session {
     pub waiting: Option<SessionWaiting>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked_on_wait: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_steers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

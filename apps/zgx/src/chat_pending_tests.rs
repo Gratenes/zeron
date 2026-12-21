@@ -421,3 +421,33 @@ fn forgetting_pending_prompt_also_clears_its_optimistic_switch() {
     CHATS.with(|c| assert!(!c.pending_switches.borrow().contains_key("switch-chat-3")));
 }
 
+
+#[test]
+fn a_steer_waiting_for_the_current_step_reads_queued_then_working() {
+    let (_app, view, _sending) = pending_chat();
+    view.open_chat(Some("other-chat".into()));
+    view.heard_frame(json!({ "reset": [] }));
+    let now = chrono::Utc::now();
+    let session = |pending: &[&str]| {
+        json!({
+            "chatId": "other-chat",
+            "status": "working",
+            "startedAt": (now - chrono::Duration::seconds(30)).to_rfc3339(),
+            "updatedAt": now.to_rfc3339(),
+            "pendingSteers": pending,
+        })
+    };
+    CHATS.with(|chats| chats.sessions.borrow_mut().insert("other-chat".into(), session(&["m-steer"])));
+    let reply = json!({ "id": "a1", "role": "assistant", "createdAt": (now_seconds() - 30) * 1000,
+        "parts": [{ "id": "t", "kind": "text", "text": "running the suite" }] });
+    let steer = json!({ "id": "m-steer", "role": "user", "createdAt": now_seconds() * 1000,
+        "parts": [{ "id": "t", "kind": "text", "text": "also check the logs" }] });
+    view.heard_frame(json!({ "reset": [reply, steer] }));
+    let shown = messages(&view);
+    assert_eq!(shown[1]["id"], "m-steer");
+    assert_eq!(shown[1]["waiting"], "queued");
+
+    CHATS.with(|chats| chats.sessions.borrow_mut().insert("other-chat".into(), session(&[])));
+    view.heard_frame(json!({ "reset": [reply, steer] }));
+    assert_ne!(messages(&view)[1]["waiting"], "queued");
+}

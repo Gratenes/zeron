@@ -593,6 +593,7 @@ pub(crate) fn seed(
                     })
                     .or_else(|| waiting_on_children(demo.id, &all, now)),
                 blocked_on_wait: false,
+                pending_steers: Vec::new(),
             })?;
         }
         if let Some((until_in, slept_ago)) = demo.sleep {

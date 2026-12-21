@@ -3759,7 +3759,9 @@ impl View {
                     w["messageId"].as_str().is_some_and(|m| Some(m) == last["id"].as_str()) && w["failure"].is_null()
                 });
                 let cloud = chats.chat(&open.id).is_some_and(|c| on_cloud(&c));
+                let queued = running && steer_pending(&session, last["id"].as_str());
                 let waiting = match turn {
+                    _ if queued => Some(("queued", sent)),
                     Some(turn) if running && turn + 1. >= sent => Some(("working", if cloud { sent.min(turn) } else { turn })),
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
@@ -7361,6 +7363,12 @@ fn on_cloud(chat: &Json) -> bool {
     chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| zeron_proto::is_cloud_device(d, ""))
 }
 
+fn steer_pending(session: &Json, message_id: Option<&str>) -> bool {
+    message_id.is_some_and(|id| {
+        session["pendingSteers"].as_array().is_some_and(|ids| ids.iter().any(|p| p.as_str() == Some(id)))
+    })
+}
+
 fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
     let Some((prompt, sent)) = prompt else { return row };
     if zeron_proto::cloud_setup_message_id(id) != Some(prompt.as_str()) || *sent <= 0. {
@@ -7675,6 +7683,15 @@ mod stream_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_steer_reads_as_queued_until_the_agent_takes_it_up() {
+        let session = serde_json::json!({ "status": "working", "pendingSteers": ["m-1"] });
+        assert!(super::steer_pending(&session, Some("m-1")));
+        assert!(!super::steer_pending(&session, Some("m-2")));
+        assert!(!super::steer_pending(&session, None));
+        assert!(!super::steer_pending(&serde_json::json!({ "status": "working" }), Some("m-1")));
+    }
+
     #[test]
     fn a_messages_time_reads_like_the_shipping_apps_on_every_platform() {
         assert_eq!(super::clock(6, 1, 16, 12), "Jul 1, 4:12 PM");

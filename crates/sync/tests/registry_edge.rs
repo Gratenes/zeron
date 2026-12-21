@@ -80,6 +80,7 @@ async fn two_rust_clients_converge_through_a_real_registry_do() {
             updated_at: ts(3_500),
             waiting: None,
             blocked_on_wait: false,
+            pending_steers: Vec::new(),
         })
         .unwrap();
     }
@@ -200,6 +201,7 @@ async fn cursor_delta_and_churn_stay_bounded_on_a_real_do() {
                 updated_at: ts(i + 1),
                 waiting: None,
                 blocked_on_wait: false,
+                pending_steers: Vec::new(),
             })
             .unwrap();
         }

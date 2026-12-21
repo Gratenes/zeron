@@ -1286,11 +1286,11 @@ fn steer_msg(prompt: &str) -> SteerMessage {
 }
 
 #[tokio::test]
-async fn a_steered_turn_running_a_long_tool_is_not_marked_done() {
+async fn a_steer_during_a_tool_lands_after_its_result_in_the_same_turn() {
     let (controls, steer, _token) = controls("A");
-    steer.send(steer_msg("stop and sleep")).await.unwrap();
+    steer.send(steer_msg("also say pineapple")).await.unwrap();
     let stream = harness()
-        .run(request("scenario:lifecycle-now-steer"), controls)
+        .run(request("scenario:lifecycle-next-tool-boundary"), controls)
         .await
         .expect("run starts");
     let events = tokio::time::timeout(
@@ -1299,34 +1299,32 @@ async fn a_steered_turn_running_a_long_tool_is_not_marked_done() {
     )
     .await
     .expect("run ends");
-    let dones: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, AgentEvent::Done { .. }))
-        .collect();
-    assert_eq!(
-        dones.len(),
-        1,
-        "exactly the steered turn's own end: {events:?}"
-    );
-    let done_at = events
-        .iter()
-        .position(|e| matches!(e, AgentEvent::Done { .. }))
-        .unwrap();
-    let tool_result_at = events
-        .iter()
-        .position(|e| matches!(e, AgentEvent::ToolResult { id, .. } if id == "tool-sleep"))
-        .expect("tool result");
+    let at = |what: &str, found: &dyn Fn(&AgentEvent) -> bool| {
+        events
+            .iter()
+            .position(|e| found(e))
+            .unwrap_or_else(|| panic!("no {what}: {events:?}"))
+    };
+    let first_result = at("first tool result", &|e| {
+        matches!(e, AgentEvent::ToolResult { id, .. } if id == "tool-one")
+    });
+    let steered = at("steer pickup", &|e| matches!(e, AgentEvent::Steered { .. }));
+    let second_call = at("second tool call", &|e| {
+        matches!(e, AgentEvent::ToolCall { id, .. } if id == "tool-two")
+    });
+    let done = at("turn end", &|e| matches!(e, AgentEvent::Done { .. }));
     assert!(
-        done_at > tool_result_at,
-        "Done before the tool finished: {events:?}"
+        first_result < steered && steered < second_call && second_call < done,
+        "{events:?}"
     );
-    assert!(matches!(
-        dones[0],
-        AgentEvent::Done {
-            status: DoneStatus::Completed,
-            ..
-        }
-    ));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Done { .. }))
+            .count(),
+        1,
+        "one turn: {events:?}"
+    );
     assert_eq!(
         events
             .iter()
@@ -1334,6 +1332,13 @@ async fn a_steered_turn_running_a_long_tool_is_not_marked_done() {
             .count(),
         1
     );
+    assert!(matches!(
+        events[done],
+        AgentEvent::Done {
+            status: DoneStatus::Completed,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -1663,7 +1668,7 @@ async fn a_stop_the_cli_never_reports_settles_its_typed_fork() {
     steer.send(steer_msg("Again.")).await.unwrap();
     loop {
         if let AgentEvent::TextDelta { text } = next!() {
-            assert_eq!(text, "priority:now");
+            assert_eq!(text, "priority:next");
             break;
         }
     }

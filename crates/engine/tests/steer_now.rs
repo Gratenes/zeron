@@ -255,6 +255,13 @@ async fn wait_for(mut predicate: impl FnMut() -> bool, what: &str) {
     }
 }
 
+fn pending_steers(core: &EngineCore) -> Vec<String> {
+    core.sessions
+        .session_status(CHAT)
+        .map(|s| s.pending_steers)
+        .unwrap_or_default()
+}
+
 fn read(rig: &Rig) -> Vec<String> {
     rig.ledger.read.lock().unwrap().clone()
 }
@@ -390,13 +397,25 @@ async fn an_agent_that_has_not_opted_in_reads_the_steer_after_the_command() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(read(&rig).len(), 1, "it waits for the command");
     assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 0);
+    assert_eq!(pending_steers(&rig.core), vec!["m-late".to_owned()], "it reads as queued");
     rig.ledger.release.notify_one();
     wait_for(
         || read(&rig).iter().any(|p| p == "when you can"),
         "the steer at the step boundary",
     )
     .await;
+    wait_for(|| pending_steers(&rig.core).is_empty(), "the steer to read as delivered").await;
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 0);
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    assert!(
+        !doc.doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.status == Some(MessageStatus::Aborted)),
+        "the command's turn was not stopped"
+    );
     rig.core.sessions.shutdown().await;
 }
 

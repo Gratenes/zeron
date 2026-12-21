@@ -355,6 +355,7 @@ mod gate_tests {
             background_tasks: Vec::new(),
             waiting: None,
             blocked_on_wait: false,
+            pending_steers: Vec::new(),
         }
     }
 

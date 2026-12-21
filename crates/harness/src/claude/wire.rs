@@ -440,22 +440,17 @@ pub(crate) fn user_message_line(text: &str) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn steer_message_line(text: &str, id: &str, immediate: bool) -> String {
-    steer_message_line_with_images(text, id, immediate, &[])
+pub(crate) fn steer_message_line(text: &str, id: &str) -> String {
+    steer_message_line_with_images(text, id, &[])
 }
 
-pub(crate) fn steer_message_line_with_images(
-    text: &str,
-    id: &str,
-    immediate: bool,
-    images: &[ImageBlock],
-) -> String {
+pub(crate) fn steer_message_line_with_images(text: &str, id: &str, images: &[ImageBlock]) -> String {
     let content = if images.is_empty() {
         Value::String(text.to_owned())
     } else {
         Value::Array(content_blocks(text, images))
     };
-    serde_json::json!({"type":"user", "uuid":id, "priority": if immediate { "now" } else { "next" },
+    serde_json::json!({"type":"user", "uuid":id, "priority": "next",
         "message":{"role":"user","content":content}, "parent_tool_use_id":null})
     .to_string()
 }
@@ -619,14 +614,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steer_priority_follows_tool_state() {
-        let now: serde_json::Value =
-            serde_json::from_str(&steer_message_line("hi", "u1", true)).unwrap();
-        let next: serde_json::Value =
-            serde_json::from_str(&steer_message_line("hi", "u2", false)).unwrap();
-        assert_eq!(now["priority"], "now");
-        assert_eq!(next["priority"], "next");
-        assert_eq!(next["uuid"], "u2");
+    fn a_steer_waits_for_the_next_tool_boundary() {
+        let line: serde_json::Value =
+            serde_json::from_str(&steer_message_line("hi", "u2")).unwrap();
+        assert_eq!(line["priority"], "next");
+        assert_eq!(line["uuid"], "u2");
+        assert_eq!(line["type"], "user");
+        assert_eq!(line["message"]["content"], "hi");
+        assert!(line["parent_tool_use_id"].is_null());
     }
 
     #[test]

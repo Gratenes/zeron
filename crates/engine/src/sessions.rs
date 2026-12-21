@@ -1670,6 +1670,7 @@ impl SessionsEngine {
             } else {
                 false
             };
+            self.inner.note_pending_steers(chat_id);
             if accepted {
                 if reconfigure {
                     if let Some(h) = lock(&self.inner.runs)
@@ -2360,6 +2361,7 @@ impl SessionsEngine {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
             self.set_status(chat_id, SessionStatus::Working, false);
+            self.inner.note_pending_steers(chat_id);
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
         }
@@ -2369,6 +2371,7 @@ impl SessionsEngine {
             ledger.entries.retain(|s| s.message_id != user_id);
             ledger.entries.len() != before
         };
+        self.inner.note_pending_steers(chat_id);
         if reclaimed {
             return Ok(SteerOutcome::NotSteerable);
         }
@@ -3426,6 +3429,7 @@ impl Inner {
                     background_tasks: Vec::new(),
                     waiting: None,
                     blocked_on_wait: false,
+                    pending_steers: Vec::new(),
                 });
             let was_active = matches!(
                 entry.status,
@@ -3435,6 +3439,9 @@ impl Inner {
             entry.waiting = waiting;
             if status != SessionStatus::Working || !was_active {
                 entry.blocked_on_wait = false;
+            }
+            if !matches!(status, SessionStatus::Working | SessionStatus::AwaitingInput) {
+                entry.pending_steers.clear();
             }
             if let Some(turn) = completed_turn {
                 entry.last_completed_turn = Some(turn);
@@ -3542,6 +3549,7 @@ impl Inner {
                             terminal_activity: None,
                             waiting: None,
                             blocked_on_wait: false,
+                            pending_steers: Vec::new(),
                             ..old
                         },
                     );
@@ -3554,6 +3562,24 @@ impl Inner {
             (Some((SessionStatus::Idle, _)), _) => self.publish_waiting(chat_id),
             _ => {}
         }
+    }
+
+    fn note_pending_steers(&self, chat_id: &str) {
+        let ids: Vec<String> = lock(&self.runs)
+            .get(chat_id)
+            .map(|h| {
+                lock(&h.routed_steers)
+                    .entries
+                    .iter()
+                    .map(|s| s.message_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.change_row(chat_id, |row| {
+            let changed = row.pending_steers != ids;
+            row.pending_steers = ids;
+            changed
+        });
     }
 
     fn set_blocked_on_wait(&self, chat_id: &str, blocked: bool) {
@@ -4524,6 +4550,7 @@ impl Inner {
             }
         };
         if let Some(run) = removed {
+            self.note_pending_steers(chat_id);
             tracing::info!(
                 chat = %chat_id,
                 run_id = %run_id,
@@ -8404,6 +8431,7 @@ async fn drive_run(
                     cur_gen,
                 );
             }
+            inner.note_pending_steers(&chat_id);
             if confirmed.is_some_and(|steer| steer.fork_history)
                 && let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
@@ -8790,6 +8818,7 @@ async fn drive_run(
             } else {
                 inner.has_pending_steers(&chat_id, &run_id)
             };
+            inner.note_pending_steers(&chat_id);
             let completed_turn = (*status == DoneStatus::Completed
                 && !interrupted
                 && turn_was_active
@@ -9124,6 +9153,7 @@ mod tests {
             terminal_activity: None,
             waiting: None,
             blocked_on_wait: false,
+            pending_steers: Vec::new(),
         }
     }
 

@@ -798,6 +798,8 @@ pub(crate) struct RawSession {
     waiting: Option<zeron_proto::SessionWaiting>,
     #[serde(default)]
     blocked_on_wait: bool,
+    #[serde(default)]
+    pending_steers: Vec<String>,
 }
 
 fn lenient_waiting<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SessionWaiting>, D::Error>
@@ -823,6 +825,7 @@ impl From<RawSession> for Session {
             background_tasks: raw.background_tasks,
             waiting: raw.waiting,
             blocked_on_wait: raw.blocked_on_wait,
+            pending_steers: raw.pending_steers,
         }
     }
 }
@@ -944,6 +947,7 @@ mod tests {
             background_tasks: Vec::new(),
             waiting: None,
             blocked_on_wait: false,
+            pending_steers: Vec::new(),
         }
     }
 

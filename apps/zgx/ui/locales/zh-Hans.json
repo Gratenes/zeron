@@ -755,6 +755,7 @@
       "switched": "已从 {from} 切换到 {to}",
       "message_from": "消息来自",
       "not_delivered": "未送达——重新发送",
+      "queued_next_step": "已排队——当前步骤结束后送达",
       "reply": "回复",
       "you": "你",
       "agent": "智能体",
