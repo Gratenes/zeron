@@ -17,12 +17,12 @@ layout_probe = []
 
 [dependencies]
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
-zgx = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", features = ["mimalloc", "terminal", "webkitgtk"] }
-zgx-script = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", features = ["inspect", "i18n", "scene3d"] }
-zgx-gpu = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", default-features = false }
+zgx = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", features = ["mimalloc", "terminal", "webkitgtk"] }
+zgx-script = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", features = ["inspect", "i18n", "scene3d"] }
+zgx-gpu = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
-zgx-run = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", default-features = false, features = ["fetch"] }
+zgx-run = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", default-features = false, features = ["fetch"] }
 image = { version = "0.25.10", default-features = false, features = ["webp", "ico"] }
 ureq = { version = "2", features = ["json"] }
 png = "0.18"
@@ -67,7 +67,7 @@ block = "0.1"
 core-foundation = "0.10"
 core-graphics = { version = "0.24", features = ["elcapitan", "highsierra", "link"] }
 foreign-types = "0.5"
-zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", features = ["ghostty"] }
+zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", features = ["ghostty"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -90,7 +90,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
-zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609", features = ["webview2"] }
+zgx-desktop = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9", features = ["webview2"] }
 # Background videos (src/video_wallpaper.rs): Media Foundation; the
 # window minimized (Win32_UI_Accessibility above).
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }
@@ -99,15 +99,15 @@ windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_
 libdbus-sys = { version = "0.2.7", features = ["vendored"] }
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-winit = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-accesskit_macos = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-accesskit_consumer = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-accesskit_atspi_common = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-accesskit_unix = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-accesskit_windows = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-zgx-mlua = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
-zgx-mlua-sys = { git = "https://github.com/Gratenes/zgx", rev = "b2348e00ac7b39338f7ee4e6280d5a2ee56c9609" }
+wgpu-hal = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+winit = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+accesskit_macos = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+accesskit_consumer = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+accesskit_atspi_common = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+accesskit_unix = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+accesskit_windows = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+zgx-mlua = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
+zgx-mlua-sys = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf45307ff4d06a200b58ce8b9" }
 
 [profile.dev.package."*"]
 opt-level = 3
