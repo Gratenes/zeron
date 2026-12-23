@@ -253,6 +253,31 @@ function M.parts(b: MarkdownBlock, out: { string }?): { string }
 	return list
 end
 
+-- The pictures `text` names, in order.
+function M.pictures(text: string): { { src: string, alt: string } }
+	local out: { { src: string, alt: string } } = {}
+	if not string.find(text, "![", 1, true) then
+		return out
+	end
+	local function walk(list: { any })
+		for _, b in list do
+			if b.t == "img" then
+				table.insert(out, { src = b.src, alt = b.alt or "" })
+			elseif b.t == "pics" then
+				walk(b.list)
+			elseif b.t == "ul" or b.t == "ol" then
+				for _, item in b.items do
+					walk(item)
+				end
+			elseif b.t == "quote" then
+				walk(b.b)
+			end
+		end
+	end
+	walk(M.parse(text))
+	return out
+end
+
 function M.count(b: MarkdownBlock, q: string): number
 	local n = 0
 	for _, part in M.parts(b) do

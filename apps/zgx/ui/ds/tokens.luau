@@ -188,6 +188,7 @@ function M.setup()
 					tray = { inset = 4, row = 300 },
 					control = { inset = 6 },
 					thumb = { w = 240, h = 160 },
+					film = { w = 720, h = 460 },
 				},
 			},
 			effort = {
@@ -299,7 +300,7 @@ function M.setup()
 				sheet = 400,
 			},
 			toast = { width = 340 },
-			lightbox = { inset = 40, foot = 72, island_inset = 16, blur = 24, scrim = "{backdrop}", shadow = "{zeron.dialog.stage}" },
+			lightbox = { inset = 40, foot = 72, island_inset = 16, blur = 24, scrim = "{backdrop}", shadow = "{zeron.dialog.stage}", film = "#000000" },
 			settings = {
 				measure = 640,
 				row = 52,

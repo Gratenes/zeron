@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video</title>
+<!-- The in-app video player's page: src/video_player.rs serves it, ui/ds/video_player.luau
+     drives it. It draws over the poster the app paints beneath it, so nothing here has a
+     ground of its own until the window is filled. Words, colours and names come from the app
+     as data and go in as text. -->
+<style nonce="{{nonce}}">
+@font-face { font-family: "Geist"; src: url("geist.ttf") format("truetype"); font-weight: 400; }
+:root {
+  --panel: #1b1b1c; --ink: #ededef; --accent: #9277b0; --edge: #ffffff1a; --sheet: 86%;
+  --ink-2: color-mix(in srgb, var(--ink) 66%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 9%, transparent);
+  --press: color-mix(in srgb, var(--ink) 15%, transparent);
+  --shadow: 0 1px 2px #0000001f, 0 10px 32px #0000003d;
+  --quick: 140ms; --ease: cubic-bezier(.2, .8, .2, 1);
+}
+:root.light { --sheet: 88%; --shadow: 0 1px 2px #00000014, 0 10px 32px #00000026; }
+* { box-sizing: border-box; margin: 0; -webkit-user-select: none; user-select: none; }
+[hidden] { display: none !important; }
+html, body { height: 100%; overflow: hidden; background: transparent; }
+body {
+  font: 400 13px/18px "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--ink); cursor: default; -webkit-font-smoothing: antialiased;
+}
+body.full { background: #000; }
+body.idle, body.idle * { cursor: none; }
+svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+#frame { position: absolute; overflow: hidden; }
+#video { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity 160ms linear; outline: none; }
+body.shown #video { opacity: 1; }
+
+.glass {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--panel) var(--sheet), transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5); backdrop-filter: blur(20px) saturate(1.5);
+  border: 1px solid var(--edge); box-shadow: var(--shadow);
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent); outline-offset: 1px; }
+
+/* The controls */
+#bar {
+  position: absolute; display: grid; align-items: center; column-gap: 2px; padding: 5px;
+  grid-template: "play time seek sound rate more full" 32px / auto auto minmax(0, 1fr) auto auto auto auto;
+  border-radius: 14px; transition: opacity 180ms linear, transform 220ms var(--ease);
+}
+#bar.narrow {
+  grid-template: "seek seek seek seek seek seek seek" 22px "play time . sound rate more full" 32px / auto auto minmax(0, 1fr) auto auto auto auto;
+  padding: 4px 6px 6px;
+}
+.idle #bar { opacity: 0; transform: translateY(6px); pointer-events: none; }
+.tool { display: grid; place-items: center; min-width: 32px; height: 32px; border-radius: 9px; color: var(--ink-2); transition: background var(--quick) linear, color var(--quick) linear; }
+.tool:hover, .tool[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.tool:active { background: var(--press); }
+.tool svg { grid-area: 1 / 1; }
+#play { grid-area: play; color: var(--ink); }
+#play svg, #big svg { fill: currentColor; stroke-width: 1.4; }
+#time { grid-area: time; padding: 0 8px 0 4px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#time span { color: var(--ink-2); }
+#seek { grid-area: seek; }
+.narrow #seek { margin: 0 6px; }
+#sound { grid-area: sound; display: flex; align-items: center; }
+#rate { grid-area: rate; padding: 0 7px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#more { grid-area: more; }
+#more svg { fill: currentColor; stroke: none; }
+#full { grid-area: full; }
+
+/* A track with a knob: where the video is, how loud it is */
+.track { position: relative; height: 22px; cursor: pointer; touch-action: none; border-radius: 6px; --at: 0; }
+.track .rail { position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--ink) 15%, transparent); transition: height var(--quick) var(--ease), margin var(--quick) var(--ease); }
+.track .fill { position: absolute; inset: 0; transform-origin: 0 50%; transform: scaleX(var(--at)); background: var(--accent); }
+.track .held { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--ink) 24%, transparent); }
+.track .knob { position: absolute; top: 50%; left: calc(var(--at) * 100%); width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--panel), 0 1px 4px #00000040; transform: scale(0); transition: transform var(--quick) var(--ease); }
+.track:hover .rail, .track.held-down .rail { height: 6px; margin-top: -3px; }
+.track:hover .knob, .track.held-down .knob, .track:focus-visible .knob { transform: none; }
+#volume { width: 68px; margin: 0 10px 0 4px; }
+#volume .fill, #volume .knob { background: var(--ink); }
+.narrow #volume { width: 56px; }
+.tight #volume { display: none; }
+#tip { position: absolute; bottom: 26px; left: 0; padding: 3px 7px; border-radius: 7px; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0; transition: opacity var(--quick) linear; }
+.track:hover #tip, .track.held-down #tip { opacity: 1; }
+
+/* What the middle says */
+#big, #busy, #burst { position: absolute; left: 50%; top: 50%; translate: -50% -50%; }
+#big { width: 72px; height: 72px; border-radius: 50%; display: grid; place-items: center; transition: transform var(--quick) var(--ease); }
+#big:hover { transform: scale(1.05); }
+#big:active { transform: scale(.98); }
+#big svg { width: 30px; height: 30px; margin-left: 2px; }
+#busy { display: flex; align-items: center; gap: 9px; height: 38px; padding: 0 15px 0 11px; border-radius: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+#busy.bare { padding: 0 9px; }
+#busy svg { width: 20px; height: 20px; stroke-width: 2.4; rotate: -90deg; }
+#busy svg circle:first-child { stroke: color-mix(in srgb, var(--ink) 16%, transparent); }
+#busy svg circle:last-child { stroke: var(--accent); stroke-dasharray: 100; stroke-dashoffset: 72; }
+#busy.turning svg { animation: turn 900ms linear infinite; }
+@keyframes turn { to { rotate: 270deg; } }
+#burst { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; pointer-events: none; opacity: 0; }
+#burst svg { width: 26px; height: 26px; fill: currentColor; }
+#burst.go { animation: burst 480ms var(--ease); }
+@keyframes burst { from { opacity: .95; transform: scale(.82); } to { opacity: 0; transform: scale(1.25); } }
+#said { position: absolute; left: 50%; top: 16px; translate: -50% 0; padding: 6px 12px; border-radius: 16px; font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0; transition: opacity 180ms linear; }
+#said.on { opacity: 1; }
+
+/* It can't play */
+#fault { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(348px, calc(100% - 24px)); padding: 20px; border-radius: 16px; display: grid; justify-items: center; gap: 4px; text-align: center; --sheet: 92%; }
+#fault > svg { width: 24px; height: 24px; color: var(--ink-2); margin-bottom: 6px; stroke-width: 1.6; }
+#fault h1 { font-size: 14px; line-height: 20px; font-weight: 600; }
+#fault p { color: var(--ink-2); text-wrap: balance; overflow-wrap: anywhere; }
+#fault .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.pill { height: 32px; padding: 0 13px; border-radius: 9px; background: var(--hover); transition: background var(--quick) linear; }
+.pill:hover { background: var(--press); }
+.pill.main { background: var(--ink); color: var(--panel); }
+.pill.main:hover { background: color-mix(in srgb, var(--ink) 88%, var(--panel)); }
+
+/* Menus */
+#menu { position: absolute; min-width: 176px; max-height: calc(100% - 16px); overflow-y: auto; padding: 5px; border-radius: 12px; --sheet: 90%; }
+#menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 12px 0 8px; border-radius: 8px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#menu button:hover, #menu button:focus { background: var(--hover); outline: none; }
+#menu svg { width: 16px; height: 16px; opacity: 0; }
+#menu [aria-checked="true"] svg { opacity: 1; }
+#menu hr { border: 0; height: 1px; margin: 5px 8px; background: var(--edge); }
+
+/* Filling the window, it has the way to the others and its name itself */
+.side { position: absolute; top: 50%; translate: 0 -50%; width: 44px; height: 44px; border-radius: 50%; display: none; place-items: center; transition: opacity 180ms linear; }
+.side svg { width: 20px; height: 20px; }
+#prev { left: 20px; } #next { right: 20px; }
+#name { position: absolute; left: 0; right: 0; top: 0; padding: 18px 24px 44px; display: none; color: #fff; font-size: 14px; background: linear-gradient(#0000008c, #0000); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 180ms linear; }
+.full .side:not(:disabled) { display: grid; }
+.full #name { display: block; }
+.full #said { top: 52px; }
+.idle .side, .idle #name { opacity: 0; pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before { transition-duration: 0s !important; } #burst.go { animation: none; } }
+</style>
+</head>
+<body>
+<div id="frame"><video id="video" playsinline preload="auto" disablepictureinpicture disableremoteplayback></video></div>
+<div id="name"></div>
+<button id="prev" class="side glass" type="button"><svg viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></button>
+<button id="next" class="side glass" type="button"><svg viewBox="0 0 24 24"><path d="M9.5 5.5 16 12l-6.5 6.5"/></svg></button>
+<div id="burst" class="glass" aria-hidden="true"></div>
+<button id="big" class="glass" type="button" hidden></button>
+<div id="busy" class="glass" role="status" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" pathLength="100"/><circle cx="12" cy="12" r="9" pathLength="100"/></svg><span></span></div>
+<div id="said" class="glass" role="status"></div>
+<div id="fault" class="glass" role="alert" hidden>
+  <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3.5"/><path d="M12 9v3.5M12 15.5v.01"/></svg>
+  <h1></h1><p></p>
+  <div class="row"><button id="retry" class="pill" type="button"></button><button id="system" class="pill main" type="button"></button></div>
+</div>
+<div id="bar" class="glass" role="toolbar" hidden>
+  <button id="play" class="tool" type="button"></button>
+  <div id="time"><b></b><span></span></div>
+  <div id="seek" class="track" role="slider" tabindex="0" aria-valuemin="0"><div class="rail"><div class="spans"></div><div class="fill"></div></div><div class="knob"></div><div id="tip" class="glass"></div></div>
+  <div id="sound"><button id="mute" class="tool" type="button"></button><div id="volume" class="track" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100"><div class="rail"><div class="fill"></div></div><div class="knob"></div></div></div>
+  <button id="rate" class="tool" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+  <button id="more" class="tool" type="button" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+  <button id="full" class="tool" type="button"></button>
+</div>
+<div id="menu" class="glass" role="menu" hidden></div>
+<script nonce="{{nonce}}">
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const video = $("video"), bar = $("bar"), menu = $("menu"), body = document.body;
+  const ICONS = {
+    play: ["M8 6.2c0-.95 1.05-1.52 1.85-1.01l8.2 5.3a1.8 1.8 0 0 1 0 3.02l-8.2 5.3C9.05 19.32 8 18.75 8 17.8z"],
+    pause: ["M8 5.5h1.5v13H8zM14.5 5.5H16v13h-1.5z"],
+    again: ["M5 12a7 7 0 1 0 2.3-5.18", "M7.5 3v4.2h4.2"],
+    loud: ["M11 5.2 7 8.5H4.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H7l4 3.3z", "M15 9.3a4 4 0 0 1 0 5.4M17.7 6.7a7.7 7.7 0 0 1 0 10.6"],
+    low: ["M11 5.2 7 8.5H4.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H7l4 3.3z", "M15 9.3a4 4 0 0 1 0 5.4"],
+    mute: ["M11 5.2 7 8.5H4.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1H7l4 3.3z", "m15.5 9.7 4.6 4.6m0-4.6-4.6 4.6"],
+    grow: ["M9 4H4v5M4 4l6 6M15 20h5v-5M20 20l-6-6"],
+    shrink: ["M4 10h6V4M10 10 4 4M20 14h-6v6M14 14l6 6"],
+    check: ["m5 12.5 4.5 4.5L19 7.5"],
+  };
+  const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+  const IDLE = 2600, SPAN = 5, LEAP = 10;
+
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of ICONS[name]) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+  /* Puts `name` in `el`, if it isn't what is there. */
+  function wear(el, name) {
+    if (el.dataset.icon !== name) {
+      el.dataset.icon = name;
+      el.replaceChildren(icon(name));
+    }
+  }
+  function say(el, words, keys) {
+    el.setAttribute("aria-label", words);
+    el.title = keys ? `${words} (${keys})` : words;
+  }
+  function post(type, more) {
+    if (window.zgx) window.zgx.postMessage({ type, ...more });
+  }
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  /* What is on: the app's words for it, and how much of it has come. */
+  let on = null, coming = null, serial = 0;
+  let words = {};
+  let full = false, fault = null, asleep = false, held = null, fetchingWhole = false;
+
+  const word = (key, with_ = {}) => String(words[key] ?? "").replace(/\{(\w+)\}/g, (_, k) => with_[k] ?? "");
+  const length = () => (Number.isFinite(video.duration) ? video.duration : on?.duration || 0);
+  const live = () => on !== null && fault === null;
+
+  function clock(seconds, like = seconds) {
+    const s = Math.max(0, Math.floor(seconds + 0.001));
+    const mm = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, "0");
+    return like >= 3600 ? `${Math.floor(s / 3600)}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+  }
+  const megabytes = (n) => (n / 1048576 < 10 ? (n / 1048576).toFixed(1) : String(Math.round(n / 1048576)));
+
+  /* Where things go */
+  function fit() {
+    const W = innerWidth, H = innerHeight;
+    const w = video.videoWidth || on?.w || 16, h = video.videoHeight || on?.h || 9;
+    const k = Math.min(W / w, H / h);
+    const fw = Math.round(w * k), fh = Math.round(h * k);
+    const frame = $("frame").style;
+    frame.width = `${fw}px`;
+    frame.height = `${fh}px`;
+    frame.left = `${Math.round((W - fw) / 2)}px`;
+    frame.top = `${Math.round((H - fh) / 2)}px`;
+    frame.borderRadius = full ? "0" : `${on?.radius ?? 0}px`;
+    const inset = full ? 20 : 12;
+    const wide = Math.min(W - inset * 2, full ? 920 : Math.max(fw - inset * 2, 340), 920);
+    bar.style.width = `${wide}px`;
+    bar.style.left = `${Math.round((W - wide) / 2)}px`;
+    bar.style.bottom = `${inset + (full ? 0 : Math.round((H - fh) / 2))}px`;
+    bar.classList.toggle("narrow", wide < 540);
+    bar.classList.toggle("tight", wide < 390);
+    shut();
+  }
+
+  /* What is shown */
+  function paint() {
+    const d = length(), t = held?.kind === "seek" ? held.at * d : video.currentTime || 0;
+    const seek = $("seek");
+    seek.style.setProperty("--at", d ? clamp(t / d, 0, 1) : 0);
+    seek.setAttribute("aria-valuemax", Math.round(d));
+    seek.setAttribute("aria-valuenow", Math.round(t));
+    seek.setAttribute("aria-valuetext", `${clock(t, d)} / ${clock(d)}`);
+    $("time").firstChild.textContent = clock(t, d);
+    $("time").lastChild.textContent = ` / ${clock(d)}`;
+  }
+  function paintSpans() {
+    const spans = [];
+    const d = length();
+    if (coming?.whole) {
+      spans.push([0, 1]);
+    } else {
+      if (coming?.size) for (const [a, b] of coming.spans) spans.push([a / coming.size, b / coming.size]);
+      if (d) for (let i = 0; i < video.buffered.length; i++) spans.push([video.buffered.start(i) / d, video.buffered.end(i) / d]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    const joined = [];
+    for (const [a, b] of spans) {
+      const last = joined[joined.length - 1];
+      if (last && a <= last[1] + 0.002) last[1] = Math.max(last[1], b);
+      else joined.push([a, b]);
+    }
+    const rail = bar.querySelector(".spans");
+    while (rail.children.length > joined.length) rail.lastChild.remove();
+    joined.forEach(([a, b], i) => {
+      const el = rail.children[i] || rail.appendChild(document.createElement("div"));
+      el.className = "held";
+      el.style.left = `${a * 100}%`;
+      el.style.width = `${(Math.min(1, b) - a) * 100}%`;
+    });
+  }
+  function state() {
+    const still = video.paused || video.ended;
+    wear($("play"), video.ended ? "again" : still ? "play" : "pause");
+    say($("play"), word(video.ended ? "replay" : still ? "play" : "pause"), "K");
+    const level = video.muted ? 0 : video.volume;
+    wear($("mute"), level === 0 ? "mute" : level < 0.5 ? "low" : "loud");
+    say($("mute"), word(video.muted ? "unmute" : "mute"), "M");
+    $("volume").style.setProperty("--at", level);
+    $("volume").setAttribute("aria-valuenow", Math.round(level * 100));
+    $("rate").textContent = `${video.playbackRate}×`;
+    wear($("full"), full ? "shrink" : "grow");
+    say($("full"), word(full ? "exit_full_screen" : "full_screen"), "F");
+    bar.hidden = !live();
+    const ready = video.readyState >= 2;
+    $("big").hidden = !(live() && still && !video.ended && ready && !held && !started);
+    body.classList.toggle("shown", ready || body.classList.contains("shown"));
+    paint();
+  }
+  /* Whether it has played since it was opened: until then its middle has the button. */
+  let started = false;
+
+  let waitingSince = 0;
+  function busy() {
+    const el = $("busy");
+    const starved = live() && video.readyState < 3 && !video.ended && (!video.paused || video.readyState < 2 || video.seeking);
+    if (!starved && !fetchingWhole) {
+      waitingSince = 0;
+      el.hidden = true;
+      return;
+    }
+    waitingSince = waitingSince || performance.now();
+    const waited = performance.now() - waitingSince;
+    if (waited < 220 && !fetchingWhole) return;
+    const size = coming?.size, have = coming?.have || 0;
+    const part = size && !coming.whole ? have / size : null;
+    const text = part === null || (waited < 700 && !fetchingWhole)
+      ? ""
+      : word(fetchingWhole ? "getting_whole" : "loading", { have: megabytes(have), size: megabytes(size) });
+    el.lastChild.textContent = text;
+    el.lastChild.hidden = text === "";
+    el.classList.toggle("bare", text === "");
+    el.classList.toggle("turning", part === null || text === "");
+    el.querySelector("circle:last-child").style.strokeDashoffset = part === null || text === "" ? 72 : 100 - clamp(part * 100, 3, 100);
+    el.setAttribute("aria-label", text || word("loading_plain"));
+    el.hidden = false;
+    $("big").hidden = true;
+  }
+
+  function fail(kind, why) {
+    if (!on || fault) return;
+    fault = kind;
+    wake();
+    shut();
+    video.pause();
+    const box = $("fault");
+    box.querySelector("h1").textContent = word(kind === "unsupported" ? "unsupported" : "failed");
+    box.querySelector("p").textContent = kind === "unsupported" ? word("unsupported_why") : why || word("failed_why");
+    $("retry").textContent = word("retry");
+    $("retry").hidden = kind === "unsupported";
+    $("retry").classList.toggle("main", kind !== "unsupported");
+    $("system").textContent = word("open_system");
+    $("system").classList.toggle("main", kind === "unsupported");
+    $("system").hidden = !on.system;
+    box.hidden = false;
+    state();
+    busy();
+    post("fault", { kind });
+  }
+  /* Why the video stopped: what the app says of its coming, else what the page can't play. */
+  async function judge() {
+    const mine = serial;
+    const code = video.error?.code;
+    await look();
+    if (mine !== serial || !on) return;
+    if (coming?.error) fail("failed", coming.error);
+    else if (!coming || code === 2) fail("failed");
+    else fail("unsupported");
+  }
+
+  /* How it is coming along */
+  async function look() {
+    const mine = serial;
+    if (!on) return;
+    let got = null;
+    try {
+      const reply = await fetch(on.status, { cache: "no-store" });
+      got = reply.ok ? await reply.json() : null;
+    } catch {}
+    if (mine === serial) coming = got;
+  }
+  async function follow() {
+    const mine = serial;
+    while (mine === serial && on) {
+      await look();
+      if (mine !== serial) return;
+      paintSpans();
+      if (coming?.error && (fetchingWhole || video.readyState < 3)) {
+        fetchingWhole = false;
+        fail("failed", coming.error);
+      }
+      if (!coming || coming.whole || fault) return;
+      await new Promise((done) => setTimeout(done, 400));
+    }
+  }
+
+  /* The controls go while it plays and nobody reaches for them */
+  let idling = 0;
+  function wake() {
+    clearTimeout(idling);
+    if (asleep) {
+      asleep = false;
+      body.classList.remove("idle");
+      post("controls", { on: true });
+    }
+    idling = setTimeout(sleep, IDLE);
+  }
+  function sleep() {
+    const busyHands = held || !menu.hidden || bar.matches(":hover") || bar.querySelector(":focus-visible");
+    if (!live() || video.paused || video.ended || (busyHands && document.hasFocus())) {
+      idling = setTimeout(sleep, IDLE / 2);
+      return;
+    }
+    asleep = true;
+    body.classList.add("idle");
+    post("controls", { on: false });
+  }
+
+  let saying = 0;
+  function tell(text) {
+    $("said").textContent = text;
+    $("said").classList.add("on");
+    clearTimeout(saying);
+    saying = setTimeout(() => $("said").classList.remove("on"), 900);
+  }
+  function burst(name) {
+    const el = $("burst");
+    wear(el, name);
+    el.classList.remove("go");
+    void el.offsetWidth;
+    el.classList.add("go");
+  }
+
+  /* What it does */
+  async function play() {
+    const mine = serial;
+    if (!live()) return;
+    try {
+      await video.play();
+    } catch (e) {
+      /* Not let to start by itself (its button is there to), or it can't: `error` says. */
+    }
+    if (mine === serial) state();
+  }
+  function toggle(show) {
+    if (!live()) return;
+    if (video.paused || video.ended) {
+      if (show) burst("play");
+      play();
+    } else {
+      video.pause();
+      if (show) burst("pause");
+    }
+  }
+  function seek(to) {
+    if (!live() || !length()) return;
+    video.currentTime = clamp(to, 0, Math.max(0, length() - 0.05));
+    paint();
+  }
+  function skip(by) {
+    seek(video.currentTime + by);
+    tell(`${by > 0 ? "+" : "−"}${word("seconds", { n: Math.abs(by) })}`);
+  }
+  const keep = () => post("sound", { volume: video.volume, muted: video.muted, rate: video.playbackRate });
+  function loud(to, show) {
+    video.volume = Math.round(clamp(to, 0, 1) * 100) / 100;
+    video.muted = video.volume === 0;
+    if (show) tell(word("volume_is", { n: Math.round(video.volume * 100) }));
+  }
+  function mute(show) {
+    if (video.muted && video.volume === 0) video.volume = 0.5;
+    video.muted = !video.muted;
+    if (show) tell(video.muted ? word("muted") : word("volume_is", { n: Math.round(video.volume * 100) }));
+  }
+  function pace(rate, show) {
+    video.playbackRate = video.defaultPlaybackRate = rate;
+    if (show) tell(`${rate}×`);
+  }
+  function fill(want) {
+    post("fullscreen", { on: want });
+  }
+  const system = () => post("system");
+  function again() {
+    post("retry", { at: video.currentTime || on?.at || 0 });
+  }
+
+  /* One key, the page's own or handed on by the app. */
+  function key(name, shift) {
+    wake();
+    const one = name.length === 1 ? name.toLowerCase() : name;
+    if (!menu.hidden && one === "Escape") return shut(true), true;
+    switch (one) {
+      case "Escape": full ? fill(false) : post("close"); return true;
+      case "PageUp": post("go", { by: -1 }); return true;
+      case "PageDown": post("go", { by: 1 }); return true;
+      case "f": fill(!full); return true;
+    }
+    if (!live()) return false;
+    switch (one) {
+      case " ": case "k": toggle(true); return true;
+      case "ArrowLeft": skip(-SPAN); return true;
+      case "ArrowRight": skip(SPAN); return true;
+      case "j": skip(-LEAP); return true;
+      case "l": skip(LEAP); return true;
+      case "ArrowUp": loud((video.muted ? 0 : video.volume) + 0.05, true); return true;
+      case "ArrowDown": loud((video.muted ? 0 : video.volume) - 0.05, true); return true;
+      case "m": mute(true); return true;
+      case "Home": seek(0); return true;
+      case "End": seek(length()); return true;
+      case ">": case "<": {
+        const at = RATES.indexOf(video.playbackRate);
+        pace(RATES[clamp((at < 0 ? 2 : at) + (one === ">" ? 1 : -1), 0, RATES.length - 1)], true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* Menus */
+  let opener = null;
+  function shut(back) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    opener?.setAttribute("aria-expanded", "false");
+    if (back) opener?.focus();
+    opener = null;
+    wake();
+  }
+  function open(rows, from, at, byKey) {
+    const same = opener === from && !menu.hidden && from;
+    shut();
+    if (same) return;
+    menu.replaceChildren();
+    for (const row of rows) {
+      if (!row) {
+        menu.append(document.createElement("hr"));
+        continue;
+      }
+      const el = document.createElement("button");
+      el.type = "button";
+      el.tabIndex = -1;
+      el.setAttribute("role", row.on === undefined ? "menuitem" : "menuitemradio");
+      if (row.on !== undefined) el.setAttribute("aria-checked", String(row.on));
+      el.append(icon("check"), document.createTextNode(row.text));
+      el.addEventListener("click", () => {
+        shut();
+        row.run();
+      });
+      menu.append(el);
+    }
+    menu.hidden = false;
+    opener = from;
+    from?.setAttribute("aria-expanded", "true");
+    const box = menu.getBoundingClientRect();
+    let x, y;
+    if (from) {
+      const near = from.getBoundingClientRect(), top = bar.getBoundingClientRect().top;
+      x = near.right - box.width;
+      y = top - box.height - 8;
+    } else {
+      x = at.x;
+      y = at.y + box.height > innerHeight - 8 ? at.y - box.height : at.y;
+    }
+    menu.style.left = `${clamp(x, 8, Math.max(8, innerWidth - box.width - 8))}px`;
+    menu.style.top = `${clamp(y, 8, Math.max(8, innerHeight - box.height - 8))}px`;
+    if (byKey) (menu.querySelector('[aria-checked="true"]') || menu.querySelector("button")).focus();
+    wake();
+  }
+  const others = () => [
+    { text: word("loop"), on: video.loop, run: () => { video.loop = !video.loop; } },
+    ...(on?.system ? [null, { text: word("open_system"), run: system }] : []),
+  ];
+  const rates = () => RATES.map((r) => ({ text: r === 1 ? word("normal") : `${r}×`, on: video.playbackRate === r, run: () => pace(r) }));
+
+  /* A track held and drawn along */
+  function drags(el, kind, move, done) {
+    const part = (e) => {
+      const box = el.getBoundingClientRect();
+      return clamp((e.clientX - box.left) / box.width, 0, 1);
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add("held-down");
+      held = { kind, at: part(e), playing: !video.paused };
+      move(held.at, held);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (held?.kind !== kind) return;
+      held.at = part(e);
+      move(held.at, held);
+    });
+    const end = () => {
+      if (held?.kind !== kind) return;
+      const was = held;
+      held = null;
+      el.classList.remove("held-down");
+      done?.(was);
+      state();
+      wake();
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+  }
+  let sought = 0;
+  drags($("seek"), "seek", (at) => {
+    paint();
+    /* (Follows the hand when the whole video is here; else it goes there once let go.) */
+    if (coming?.whole && performance.now() - sought > 90) {
+      sought = performance.now();
+      video.currentTime = at * length();
+    }
+  }, (was) => seek(was.at * length()));
+  drags($("volume"), "volume", (at) => loud(at));
+  $("seek").addEventListener("pointermove", (e) => {
+    const box = $("seek").getBoundingClientRect(), tip = $("tip");
+    const x = clamp(e.clientX - box.left, 0, box.width);
+    tip.textContent = clock((x / box.width) * length(), length());
+    const half = tip.offsetWidth / 2;
+    tip.style.left = `${clamp(x, half, Math.max(half, box.width - half)) - half}px`;
+  });
+
+  /* Hands */
+  const press = (id, run) => $(id).addEventListener("click", (e) => run(e));
+  press("play", () => toggle());
+  press("big", () => toggle());
+  press("mute", () => mute());
+  press("rate", (e) => open(rates(), $("rate"), null, e.detail === 0));
+  press("more", (e) => open(others(), $("more"), null, e.detail === 0));
+  press("full", () => fill(!full));
+  press("retry", again);
+  press("system", system);
+  press("prev", () => post("go", { by: -1 }));
+  press("next", () => post("go", { by: 1 }));
+  /* (A button pressed with the pointer doesn't keep the keys: space stays the video's.) */
+  document.addEventListener("mousedown", (e) => {
+    if (e.target.closest("button, .track")) e.preventDefault();
+    window.focus();
+  });
+  let menuWas = false;
+  document.addEventListener("pointerdown", (e) => {
+    menuWas = !menu.hidden;
+    if (!e.target.closest("#menu") && !(opener && opener.contains(e.target))) shut();
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("button, .glass") || menuWas) return;
+    if ($("frame").contains(e.target)) toggle(true);
+    else if (full) toggle(true);
+    else post("close");
+  });
+  document.addEventListener("dblclick", (e) => {
+    if ($("frame").contains(e.target)) fill(!full);
+  });
+  document.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!live()) return;
+    open([{ text: word(video.paused ? "play" : "pause"), run: () => toggle() }, ...others()], null, { x: e.clientX, y: e.clientY });
+  });
+  let spot = "";
+  document.addEventListener("pointermove", (e) => {
+    const now = `${e.screenX},${e.screenY}`;
+    if (now !== spot) wake();
+    spot = now;
+  });
+  document.addEventListener("dragstart", (e) => e.preventDefault());
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!menu.hidden && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Tab")) {
+      const rows = [...menu.querySelectorAll("button")];
+      const by = e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey) ? -1 : 1;
+      const at = rows.indexOf(document.activeElement);
+      rows[(at + by + rows.length + (at < 0 && by < 0 ? 1 : 0)) % rows.length].focus();
+      e.preventDefault();
+      return;
+    }
+    const button = document.activeElement?.closest?.("button");
+    if (button && (e.key === " " || e.key === "Enter")) return wake();
+    if (document.activeElement === $("volume") && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      loud(video.volume + (e.key === "ArrowRight" ? 0.05 : -0.05), true);
+      e.preventDefault();
+      return;
+    }
+    if (key(e.key, e.shiftKey)) e.preventDefault();
+  });
+  addEventListener("resize", fit);
+
+  /* The video */
+  video.addEventListener("loadedmetadata", () => {
+    if (!on) return;
+    if (!video.videoWidth) return fail("unsupported");
+    post("size", { w: video.videoWidth, h: video.videoHeight, duration: length() });
+    if (on.at) seek(on.at);
+    fit();
+    state();
+  });
+  video.addEventListener("error", () => { if (on && !fault) judge(); });
+  video.addEventListener("play", () => { if (!on) return; wake(); state(); });
+  video.addEventListener("playing", () => { started = true; state(); busy(); });
+  video.addEventListener("pause", () => { wake(); state(); });
+  video.addEventListener("ended", () => { wake(); state(); });
+  for (const name of ["loadeddata", "canplay", "seeked", "durationchange"]) video.addEventListener(name, () => { state(); busy(); });
+  video.addEventListener("volumechange", () => { state(); keep(); });
+  video.addEventListener("ratechange", () => { state(); keep(); });
+  video.addEventListener("progress", paintSpans);
+  (function frame() {
+    if (on) {
+      if (!video.paused && !asleep) paint();
+      busy();
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  /* What the system's own media keys and flyout show */
+  function announce() {
+    const session = navigator.mediaSession;
+    if (!session) return;
+    try {
+      session.metadata = on ? new MediaMetadata({ title: on.name }) : null;
+      session.setActionHandler("play", () => play());
+      session.setActionHandler("pause", () => video.pause());
+      session.setActionHandler("previoustrack", on?.prev ? () => post("go", { by: -1 }) : null);
+      session.setActionHandler("nexttrack", on?.next ? () => post("go", { by: 1 }) : null);
+    } catch {}
+  }
+
+  const COLOUR = /^#[0-9a-f]{3,8}$/i;
+  function theme(t) {
+    if (!t) return;
+    const root = document.documentElement;
+    root.classList.toggle("light", !t.dark);
+    root.style.colorScheme = t.dark ? "dark" : "light";
+    for (const name of ["panel", "ink", "accent", "edge"]) {
+      if (!COLOUR.test(t[name] || "")) continue;
+      /* (How much shows through is the page's to say; only an edge is thin itself.) */
+      root.style.setProperty(`--${name}`, name === "edge" ? t[name] : t[name].slice(0, t[name].length > 5 ? 7 : 4));
+    }
+    const face = String(t.font || "Geist").replace(/["\\]/g, "");
+    body.style.fontFamily = `"${face}", "Geist", "Segoe UI", system-ui, sans-serif`;
+  }
+  function others_there(nav) {
+    if (!on) return;
+    on.prev = !!nav.prev;
+    on.next = !!nav.next;
+    $("prev").disabled = !on.prev;
+    $("next").disabled = !on.next;
+    announce();
+  }
+  function clear() {
+    serial++;
+    on = coming = fault = held = null;
+    started = fetchingWhole = false;
+    waitingSince = 0;
+    shut();
+    body.classList.remove("shown");
+    $("fault").hidden = $("busy").hidden = $("big").hidden = bar.hidden = true;
+    $("said").classList.remove("on");
+    bar.querySelector(".spans").replaceChildren();
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+
+  window.player = Object.freeze({
+    /* { src, status, name, w, h, duration, radius, at, autoplay, volume, muted, rate, prev,
+         next, system, words, theme } */
+    load(what) {
+      clear();
+      on = what;
+      words = what.words || {};
+      document.title = what.name || "";
+      $("name").textContent = what.name || "";
+      for (const [id, name] of [["prev", "previous"], ["next", "next"]]) say($(id), word(name));
+      say($("big"), word("play"));
+      wear($("big"), "play");
+      say($("rate"), word("speed"));
+      say($("more"), word("more"));
+      $("seek").setAttribute("aria-label", word("seek"));
+      $("volume").setAttribute("aria-label", word("volume"));
+      theme(what.theme);
+      others_there(what);
+      video.volume = clamp(what.volume ?? 1, 0, 1);
+      video.muted = !!what.muted;
+      video.src = what.src;
+      video.playbackRate = video.defaultPlaybackRate = what.rate || 1;
+      fit();
+      state();
+      wake();
+      follow();
+      if (what.autoplay) play();
+    },
+    theme,
+    others: others_there,
+    fullscreen(want) {
+      full = !!want;
+      body.classList.toggle("full", full);
+      fit();
+      state();
+      wake();
+    },
+    /* The system player was asked for ("start"), which needs the whole file; has it
+       ("done"), or doesn't ("failed"). */
+    system(how, why) {
+      if (!on) return;
+      if (how === "start") video.pause();
+      fetchingWhole = how === "start" && !coming?.whole;
+      busy();
+      if (how === "failed") coming?.error ? fail("failed", coming.error) : tell(why || word("failed"));
+    },
+    key,
+    play,
+    pause: () => video.pause(),
+    stop: clear,
+  });
+  post("ready");
+})();
+</script>
+</body>
+</html>

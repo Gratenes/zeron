@@ -588,7 +588,40 @@
       "viewer": "Image viewer",
       "open_named": "Open {name}",
       "open": "Open image",
-      "position": "{i} of {n}"
+      "position": "{i} of {n}",
+      "video_named": "Video {name}",
+      "previous_item": "Previous",
+      "next_item": "Next"
+    },
+    "video_player": {
+      "player": "Video player",
+      "play": "Play",
+      "pause": "Pause",
+      "replay": "Play again",
+      "mute": "Mute",
+      "unmute": "Unmute",
+      "muted": "Muted",
+      "volume": "Volume",
+      "volume_is": "Volume {n}%",
+      "speed": "Speed",
+      "normal": "Normal",
+      "more": "More",
+      "loop": "Loop",
+      "open_system": "Open in System Player",
+      "full_screen": "Full screen",
+      "exit_full_screen": "Exit full screen",
+      "seek": "Position in the video",
+      "seconds": "{n} s",
+      "loading": "Loading · {have} of {size} MB",
+      "loading_plain": "Loading the video",
+      "getting_whole": "Getting the whole video · {have} of {size} MB",
+      "failed": "The video couldn't be played",
+      "failed_why": "It stopped arriving.",
+      "unsupported": "This video can't play here",
+      "unsupported_why": "Its format isn't one Zeron can show. Your system player may know it.",
+      "no_page": "The player didn't start.",
+      "system_failed": "Couldn't open the system player",
+      "retry": "Try again"
     },
     "composer": {
       "access": {
@@ -811,7 +844,9 @@
       "copy_path": "Copy Path",
       "show_in_finder": "Show in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
       "open": "Open",
-      "actions": "Picture actions"
+      "actions": "Picture actions",
+      "play_named": "Play {name}",
+      "video_actions": "Video actions"
     },
     "drop_overlay": {
       "drop": "Drop to attach"

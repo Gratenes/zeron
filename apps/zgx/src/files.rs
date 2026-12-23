@@ -102,6 +102,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.open_video(arg).await }
     });
     let f = files.clone();
+    host.async_action("files.play_video", move |arg| {
+        let f = f.clone();
+        async move { f.play_video(arg).await }
+    });
+    host.action("files.close_video", |token| crate::video_player::close(&text(Some(&token))));
+    let f = files.clone();
     host.async_action("files.image", move |arg| {
         let f = f.clone();
         async move { f.image(arg).await }
@@ -757,9 +763,11 @@ impl Files {
         self.picture(arg, "ReadChatImageChunk").await
     }
 
-    /// Fork (inline video): opens a video shown in a chat in the system player. A video on
-    /// another device is fetched first, in bounded ranges a few at a time, into a cache.
-    async fn open_video(&self, arg: Value) -> Result<Value, String> {
+    /// Fork (inline video): a video shown in a chat, coming here if it is on another device
+    /// (in bounded ranges a few at a time, into a cache). Whoever asks says when they no
+    /// longer need it.
+    async fn video(&self, arg: &Value) -> Result<std::sync::Arc<crate::video_fetch::Clip>, String> {
+        use crate::video_fetch::{self, Clip};
         let mut params = self.params(arg.field("target")).await?;
         if !params.contains_key("chatId") {
             return Err("no chat".into());
@@ -769,10 +777,13 @@ impl Files {
             return Err("That video isn't a path on the chat's device.".into());
         }
         let expected = arg.field("bytes").and_then(Value::as_f64).map(|n| n as u64);
-        let remote = params.contains_key("targetDeviceId");
-        if !remote && std::path::Path::new(&path).is_file() {
-            open::that_detached(&path).map_err(|e| e.to_string())?;
-            return Ok(Value::from("opened"));
+        if !params.contains_key("targetDeviceId")
+            && let Ok(meta) = std::fs::metadata(&path)
+            && meta.is_file()
+        {
+            let clip = Clip::whole(path.into(), meta.len());
+            clip.join_user();
+            return Ok(std::sync::Arc::new(clip));
         }
         let key = format!(
             "{}|{}|{}",
@@ -780,26 +791,51 @@ impl Files {
             params.get("chatId").and_then(Json::as_str).unwrap_or_default(),
             path
         );
-        let file = crate::video_fetch::cache_file(&key, &path)?;
-        if let Some(size) = expected
-            && file.metadata().is_ok_and(|m| m.len() == size)
-        {
-            open::that_detached(&file).map_err(|e| e.to_string())?;
-            return Ok(Value::from("opened"));
-        }
+        let clip = video_fetch::clip(&key, &path, expected)?;
+        clip.join_user();
         params.insert("path".into(), Json::String(path));
-        let fetch = |offset: u64, length: u64| {
+        let fetch = move |offset: u64, length: u64| {
             let mut params = params.clone();
             params.insert("offset".into(), json!(offset));
             params.insert("length".into(), json!(length));
             async move {
                 let got = engine::get().call("ReadChatVideoRange", Json::Object(params)).await.map_err(said)?;
-                crate::video_fetch::decode(&got, offset)
+                video_fetch::decode(&got, offset)
             }
         };
-        crate::video_fetch::download(&file, fetch).await?;
-        open::that_detached(&file).map_err(|e| e.to_string())?;
+        engine::get().spawn(video_fetch::download(clip.clone(), fetch));
+        Ok(clip)
+    }
+
+    /// Opens a video shown in a chat in the system player, once it is whole.
+    async fn open_video(&self, arg: Value) -> Result<Value, String> {
+        let clip = self.video(&arg).await?;
+        struct Needed(std::sync::Arc<crate::video_fetch::Clip>);
+        impl Drop for Needed {
+            fn drop(&mut self) {
+                self.0.drop_user();
+            }
+        }
+        let needed = Needed(clip);
+        crate::video_fetch::finished(&needed.0).await?;
+        open::that_detached(needed.0.file()).map_err(|e| e.to_string())?;
         Ok(Value::from("opened"))
+    }
+
+    /// Starts a video shown in a chat for the in-app player (src/video_player.rs): the
+    /// player's page, and what it is to play there. `files.close_video` ends it.
+    async fn play_video(&self, arg: Value) -> Result<Value, String> {
+        let clip = self.video(&arg).await?;
+        let opened = crate::video_player::open(clip.clone());
+        // (The player needs it now, or nobody does.)
+        clip.drop_user();
+        let opened = opened?;
+        Ok(Value::record([
+            ("page", Value::from(opened.page.as_str())),
+            ("token", Value::from(opened.token.as_str())),
+            ("src", Value::from(opened.src.as_str())),
+            ("status", Value::from(opened.status.as_str())),
+        ]))
     }
 
     async fn attachment(&self, arg: Value) -> Result<Value, String> {

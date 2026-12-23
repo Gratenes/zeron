@@ -588,7 +588,40 @@
       "viewer": "图像查看器",
       "open_named": "打开 {name}",
       "open": "打开图像",
-      "position": "第 {i} 张，共 {n} 张"
+      "position": "第 {i} 张，共 {n} 张",
+      "video_named": "视频 {name}",
+      "previous_item": "上一项",
+      "next_item": "下一项"
+    },
+    "video_player": {
+      "player": "视频播放器",
+      "play": "播放",
+      "pause": "暂停",
+      "replay": "重新播放",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "muted": "已静音",
+      "volume": "音量",
+      "volume_is": "音量 {n}%",
+      "speed": "播放速度",
+      "normal": "正常",
+      "more": "更多",
+      "loop": "循环播放",
+      "open_system": "在系统播放器中打开",
+      "full_screen": "全屏",
+      "exit_full_screen": "退出全屏",
+      "seek": "播放位置",
+      "seconds": "{n} 秒",
+      "loading": "正在载入 · {have} / {size} MB",
+      "loading_plain": "正在载入视频",
+      "getting_whole": "正在获取完整视频 · {have} / {size} MB",
+      "failed": "无法播放视频",
+      "failed_why": "视频传输已中断。",
+      "unsupported": "无法在此处播放此视频",
+      "unsupported_why": "Zeron 不支持其格式。系统播放器或许可以播放。",
+      "no_page": "播放器未能启动。",
+      "system_failed": "无法打开系统播放器",
+      "retry": "重试"
     },
     "composer": {
       "access": {
@@ -811,7 +844,9 @@
       "copy_path": "拷贝路径",
       "show_in_finder": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "open": "打开",
-      "actions": "图片操作"
+      "actions": "图片操作",
+      "play_named": "播放 {name}",
+      "video_actions": "视频操作"
     },
     "drop_overlay": {
       "drop": "松开以附加"

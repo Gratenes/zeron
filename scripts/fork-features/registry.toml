@@ -622,7 +622,7 @@ rust = [["zeron-engine", "every_account_full_never_falls_back_to_a_dead_live_log
 
 [[feature]]
 id = "inline-video"
-title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤256 KiB ReadChatVideoRange calls (zgx paces them like attachment reads), and bulk read replies take a low-priority lane on the host socket; zgx opens it in the system player (Android plays it inline on android-mine)"
+title = "Inline video: show_video keeps an MP4/MOV/WebM (≤100 MB) in the chat with an ffmpeg poster, probe, faststart and optional 720p transcode; viewers stream it in ≤256 KiB ReadChatVideoRange calls (zgx paces them like attachment reads), and bulk read replies take a low-priority lane on the host socket; zgx plays it in the app (full-width poster cards; the picture viewer pages the chat's pictures and videos; served while it downloads by a loopback server of one-video tickets), the system player a menu item and the fallback (Android plays it inline on android-mine)"
 owner = "Inline video (fork-only) (267d08fe)"
 branch = "inline-video-pc"
 commits = ["b79b33780", "02912356b", "c3a3f2dc7", "0822e8e84"]
@@ -634,11 +634,13 @@ markers = [
   ["crates/mcp/src/tools.rs", 'SHOW_VIDEO => self\.show_video'],
   ["crates/doc/src/schema.rs", 'video: video\.filter\(valid_video\)'],
   ["apps/zgx/src/files.rs", '"files\.open_video"'],
-  ["apps/zgx/ui/ds/transcript.luau", 'ReplyPicture\.VideoLine'],
+  ["apps/zgx/src/files.rs", '"files\.play_video"'],
+  ["apps/zgx/ui/ds/transcript.luau", 'ReplyPicture\.VideoCard'],
+  ["apps/zgx/ui/ds/lightbox.luau", 'VideoPlayer\.use'],
   ["crates/rpc/src/device_room.rs", 'merge_lanes\(control_rx, bulk_rx, wire_tx\)'],
 ]
 luau = ["a shown video"]
-rust = [["zeron-engine", "shown_video"], ["zeron-mcp", "show_video_hands_the_engine_an_absolute_path"], ["zeron-zgx", "video_fetch"], ["zeron-rpc", "bulk"]]
+rust = [["zeron-engine", "shown_video"], ["zeron-mcp", "show_video_hands_the_engine_an_absolute_path"], ["zeron-zgx", "video_fetch"], ["zeron-zgx", "video_player"], ["zeron-rpc", "bulk"]]
 
 [[feature]]
 id = "claude-mcp-needs-auth-notice"

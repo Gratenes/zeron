@@ -16,8 +16,11 @@ export type Picture = {
 export type Pictures = {
 	resolve: (src: string) -> Picture?,
 	fetch: (src: string) -> (),
-	-- Fork (inline video): open a video shown in the chat in the system player.
+	-- Fork (inline video): a video shown in the chat: played here (ds/video_player.luau),
+	-- done with, or opened in the system player.
 	play: ((path: string, bytes: number?) -> any)?,
+	stop: ((token: string) -> ())?,
+	open_system: ((path: string, bytes: number?) -> any)?,
 }
 type Session = { id: string, device: string?, cwd: string? }
 
@@ -154,12 +157,19 @@ function M.for_attachments(session: () -> Session?, read: Read?): Pictures
 	local pictures = provider(session, read or M.read_attachment, function(src: string, _s: Session): string?
 		return if src ~= "" then src else nil
 	end, true)
-	pictures.play = function(path: string, bytes: number?): any
-		local s = session()
-		if not s or not s.id then
-			return nil
+	local function ask(what: string): (path: string, bytes: number?) -> any
+		return function(path: string, bytes: number?): any
+			local s = session()
+			if not s or not s.id then
+				return nil
+			end
+			return ui.call(what, { target = { chat = s.id, device = s.device }, path = path, bytes = bytes })
 		end
-		return ui.call("files.open_video", { target = { chat = s.id, device = s.device }, path = path, bytes = bytes })
+	end
+	pictures.play = ask("files.play_video")
+	pictures.open_system = ask("files.open_video")
+	pictures.stop = function(token: string)
+		ui.invoke("files.close_video", token)
 	end
 	return pictures
 end

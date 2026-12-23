@@ -5,6 +5,8 @@ local control = require("@self/control")
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
 local toast = require("@self/toast")
+local status = require("@self/status")
+local VideoPlayer = require("@self/video_player")
 
 local M = {}
 
@@ -16,7 +18,21 @@ export type Item = {
 	h: number?,
 	svg: string?,
 	key: string?,
+	-- Its own group, among items of several (a whole chat's).
+	group: string?,
+	-- Fork (inline video): a video, played here; `src` is its poster ("" without one).
+	video: VideoPlayer.Video?,
+	-- A picture not read yet: read (`fetch`) as it is come to, and what is known of it so
+	-- far (`live`, tracked).
+	fetch: (() -> ())?,
+	live: (() -> { src: string?, path: string?, w: number?, h: number?, failed: boolean? })?,
+	failed: boolean?,
+	-- (While open: which of `ways` it has.)
+	way: string?,
 }
+-- What there is to go through from the item whose key it is (`{group}:{key}`), and which of
+-- them that is; nil when it isn't one of these.
+export type Gallery = (key: string) -> ({ Item }?, number?)
 
 type Shown = { items: { Item }, index: number, group: string? }
 type Rect = { x: number, y: number, w: number, h: number }
@@ -35,6 +51,16 @@ local DRAG = 4
 local SETTLE = 140
 local SVG_PIXELS = 8000000
 local IDLE = 1600
+-- A video's room for its controls, however narrow or flat it is.
+local FILM_W, FILM_H = 364, 232
+local FILM_SHAPE = { w = 1280, h = 720 }
+local films: { [string]: { w: number, h: number } } = {}
+local galleries: { Gallery } = {}
+local opened_from: Gallery? = nil
+-- What the items that are open can do: state holds what they are, and no functions.
+type Way = { video: VideoPlayer.Video?, fetch: (() -> ())?, live: (() -> any)? }
+local ways: { [string]: Way } = {}
+local openings = 0
 
 local FADE = 160
 local function fade_ms(): number
@@ -65,10 +91,11 @@ local function n(token: string, fallback: number): number
 end
 
 local function key_of(group: string?, i: number, items: { Item }?): string?
+	local it = if items then items[i] else nil
+	group = if it and it.group then it.group else group
 	if not group then
 		return nil
 	end
-	local it = if items then items[i] else nil
 	return `{group}:{if it and it.key then it.key else tostring(i)}`
 end
 
@@ -86,11 +113,42 @@ function M.open(items: { Item }, index: number, group: string?)
 	end
 	index = math.clamp(index, 1, #items)
 	local key = key_of(group, index, items)
+	opened_from = nil
+	for i = #galleries, 1, -1 do
+		local gallery = galleries[i]
+		local all, at = nil :: { Item }?, nil :: number?
+		if key then
+			all, at = gallery(key)
+		end
+		if all and at and all[at] then
+			-- (The one asked for as it was given.)
+			local own = table.clone(items[index])
+			own.group, own.key = all[at].group, all[at].key
+			own.video = own.video or all[at].video
+			all[at] = own
+			items, index, opened_from = all, at, gallery
+			break
+		end
+	end
 	local el = if key then thumbs[key] else nil
 	if el and el.mounted then
 		el:focus()
 	end
-	OPEN:set({ items = items, index = index, group = group })
+	openings += 1
+	ways = {}
+	local held: { Item } = {}
+	for i, it in items do
+		if it.video or it.live or it.fetch then
+			local own = table.clone(it)
+			own.way = `{openings}:{i}`
+			ways[own.way :: string] = { video = it.video, live = it.live, fetch = it.fetch }
+			own.live, own.fetch = nil, nil
+			own.video = if it.video then { path = it.video.path, bytes = it.video.bytes, duration_ms = it.video.duration_ms } :: any else nil
+			it = own
+		end
+		held[i] = it
+	end
+	OPEN:set({ items = held, index = index, group = group })
 end
 
 function M.close()
@@ -99,6 +157,22 @@ end
 
 function M.is_open(): boolean
 	return OPEN:get() ~= nil
+end
+
+-- Items opened here that `gallery` knows are gone through with the rest of its. What it gives
+-- takes it away again, and closes the viewer on them.
+function M.provide(gallery: Gallery): () -> ()
+	table.insert(galleries, gallery)
+	return function()
+		local at = table.find(galleries, gallery)
+		if at then
+			table.remove(galleries, at)
+		end
+		if opened_from == gallery then
+			opened_from = nil
+			M.close()
+		end
+	end
 end
 
 local function copy_image(item: Item)
@@ -148,10 +222,39 @@ function M._view(): any
 end
 
 local StageView = ui.component(function(st: Stage): Node
-	local function item(): Item?
+	local function listed(): Item?
 		local s = st.shown:get()
 		return if s then s.items[s.index] else nil
 	end
+	local function way_of(it: Item?): Way?
+		return if it and it.way then ways[it.way] else nil
+	end
+	local current = ui.computed(function(): Item?
+		local it = listed()
+		local way = way_of(it)
+		if not it or not way or not way.live then
+			return it
+		end
+		local now = way.live()
+		local out = table.clone(it)
+		out.src, out.path, out.failed = now.src or "", now.path, now.failed
+		out.w, out.h = now.w or it.w, now.h or it.h
+		return out
+	end)
+	local function item(): Item?
+		return current:get()
+	end
+	local function film(): VideoPlayer.Video?
+		local it = item()
+		local way = way_of(it)
+		return if it and it.video then (if way then way.video else it.video) else nil
+	end
+	ui.effect(function()
+		local way = way_of(listed())
+		if way and way.fetch then
+			way.fetch()
+		end
+	end)
 	local measured = ui.use_state(0)
 	local headers: { [string]: { w: number, h: number } | false } = {}
 	local function natural(): { w: number, h: number }?
@@ -160,9 +263,12 @@ local StageView = ui.component(function(st: Stage): Node
 		if not it then
 			return nil
 		end
-		local s = sizes[it.src]
+		local s = (if it.video then films[it.video.path] else nil) or sizes[it.src]
 		if s then
 			return s
+		end
+		if it.src == "" then
+			return if it.video then FILM_SHAPE else nil
 		end
 		local hd = headers[it.src]
 		if hd == nil then
@@ -176,7 +282,7 @@ local StageView = ui.component(function(st: Stage): Node
 		if it.w and it.h and it.w > 0 and it.h > 0 then
 			return { w = it.w, h = it.h }
 		end
-		return nil
+		return if it.video then FILM_SHAPE else nil
 	end
 	local view = { s = 1, cx = 0, cy = 0, fitted = true }
 	local tick = ui.use_state(0)
@@ -197,7 +303,8 @@ local StageView = ui.component(function(st: Stage): Node
 			return 1
 		end
 		local _, _, w, h = room()
-		return math.min(1, w / nat.w, h / nat.h)
+		-- (A video fills its room; a picture is never enlarged.)
+		return math.min(if film() then math.huge else 1, w / nat.w, h / nat.h)
 	end
 	local function clamp_view()
 		local nat = natural()
@@ -298,6 +405,9 @@ local StageView = ui.component(function(st: Stage): Node
 	end
 
 	local function zoom_to(s: number, px: number?, py: number?, animate: boolean?)
+		if film() then
+			return
+		end
 		hold()
 		stop_motion()
 		s = math.clamp(s, math.min(MIN_ZOOM, fit_scale()), MAX_ZOOM)
@@ -338,6 +448,9 @@ local StageView = ui.component(function(st: Stage): Node
 		end
 	end
 	local function fit_animated()
+		if film() then
+			return
+		end
 		hold()
 		stop_motion()
 		local from = { s = view.s, cx = view.cx, cy = view.cy }
@@ -440,7 +553,11 @@ local StageView = ui.component(function(st: Stage): Node
 	local broken = ui.use_state({} :: { [string]: boolean })
 	local function gone(): boolean
 		local it = item()
-		return it ~= nil and broken:get()[it.src] == true
+		return it ~= nil and not it.video and (it.failed == true or broken:get()[it.src] == true)
+	end
+	local function coming(): boolean
+		local it = item()
+		return it ~= nil and not it.video and it.src == "" and not it.failed
 	end
 	ui.effect(function()
 		if gone() and not ready then
@@ -570,7 +687,7 @@ local StageView = ui.component(function(st: Stage): Node
 	local function prewarm(): { src: string, w: number, h: number }?
 		tick:get()
 		local it = item()
-		if not it or it.svg or gone() or string.match(it.src, "%.gif$") then
+		if not it or it.svg or it.src == "" or gone() or string.match(it.src, "%.gif$") then
 			return nil
 		end
 		local nat = natural()
@@ -595,6 +712,9 @@ local StageView = ui.component(function(st: Stage): Node
 	local function rendering(): "auto" | "pixelated"
 		tick:get()
 		local s = view.s
+		if film() then
+			return "auto"
+		end
 		if s >= 2.99 or (s >= 0.999 and math.abs(s - math.floor(s + 0.5)) < 0.01) then
 			return "pixelated"
 		end
@@ -677,6 +797,48 @@ local StageView = ui.component(function(st: Stage): Node
 		OPEN:set({ items = s.items, index = next_i, group = s.group })
 	end
 
+	local stage_el: any = nil
+	local player = VideoPlayer.use {
+		shown = function(): VideoPlayer.Shown?
+			local s, it, video = st.shown:get(), item(), film()
+			if not s or not it or not video or st.leaving:get() then
+				return nil
+			end
+			local nat = natural() or FILM_SHAPE
+			return { video = video, name = it.name, w = nat.w, h = nat.h, prev = s.index > 1, next = s.index < #s.items }
+		end,
+		up = function(): boolean
+			return film() ~= nil and not st.morphing:get() and not st.leaving:get() and st.lift:get() > 0
+		end,
+		box = function(): Rect
+			local d, size = geo().d, window_size(true)
+			local w = math.min(math.max(d.w, FILM_W), size.width)
+			local h = math.min(math.max(d.h, FILM_H), size.height)
+			return { x = d.x + (d.w - w) / 2, y = math.max(0, d.y + (d.h - h) / 2), w = w, h = h }
+		end,
+		window = function()
+			return window_size(true)
+		end,
+		go = go,
+		close = st.close,
+		sized = function(path: string, w: number, h: number)
+			local had = natural()
+			films[path] = { w = w, h = h }
+			-- (The poster's shape, bigger, sits where the poster did.)
+			if had and math.abs(had.w / had.h - w / h) < 0.01 then
+				films[path] = { w = had.w, h = had.h }
+				return
+			end
+			measured:set(measured:peek() + 1)
+			on_swap()
+		end,
+		left = function()
+			if stage_el and stage_el.mounted and not st.leaving:peek() then
+				stage_el:focus()
+			end
+		end,
+	}
+
 	local function zoom_label(): string
 		tick:get()
 		return `{math.floor(view.s * 100 + 0.5)}%`
@@ -684,7 +846,11 @@ local StageView = ui.component(function(st: Stage): Node
 
 	local function on_key(e: KeyEvent): boolean?
 		local it = item()
-		if e.key == "ArrowLeft" and not e.cmd then
+		if it and it.video and player.key(e) then
+			return true
+		elseif (e.key == "PageUp" or e.key == "PageDown") and not e.cmd then
+			go(if e.key == "PageUp" then -1 else 1)
+		elseif e.key == "ArrowLeft" and not e.cmd then
 			go(-1)
 		elseif e.key == "ArrowRight" and not e.cmd then
 			go(1)
@@ -696,7 +862,7 @@ local StageView = ui.component(function(st: Stage): Node
 			fit_animated()
 		elseif e.cmd and e.key == "1" then
 			zoom_to(1, nil, nil, true)
-		elseif e.cmd and e.key == "c" and it then
+		elseif e.cmd and e.key == "c" and it and not it.video then
 			copy_image(it)
 		elseif e.key == "Escape" then
 			st.close()
@@ -719,7 +885,7 @@ local StageView = ui.component(function(st: Stage): Node
 		role = "toolbar",
 		label = locale.t("ds.lightbox.image"),
 		opacity = Motion.tween(ui.computed(function(): number
-			return if awake:get() or held:get() then 1 else 0
+			return if awake:get() or held:get() or (film() ~= nil and player.awake()) then 1 else 0
 		end), { duration = 180 }),
 		on_hover = function(on: boolean)
 			held:set(on)
@@ -732,12 +898,31 @@ local StageView = ui.component(function(st: Stage): Node
 	local function divider(): Node
 		return ui.div { w = 1, h = 14, mx = "$zeron.space.hair", bg = "$border.subtle", shrink = 0 }
 	end
-	local function button(icon: Icon.Name, key: string, keys: string?, on_click: () -> (), disabled: (() -> boolean)?): Node
+	local function mixed(): boolean
+		local s = st.shown:get()
+		for _, it in if s then s.items else {} do
+			if it.video then
+				return true
+			end
+		end
+		return false
+	end
+	-- (`film_key`, `film_keys`: what it is called, and its key, where there are videos too.)
+	local function button(icon: Icon.Name, key: string, keys: string?, on_click: () -> (), disabled: (() -> boolean)?, film_key: string?, film_keys: string?): Node
 		local label = locale.s(key)
+		local named: any, tip: any = locale.t(key), if keys then `{label}  {ui.shortcut_text(keys)}` else label
+		if film_key then
+			function named(): string
+				return locale.s(if mixed() then film_key else key)
+			end
+			function tip(): string
+				return `{named()}  {ui.shortcut_text(if film() then film_keys or "" else keys or "")}`
+			end
+		end
 		return IconButton {
 			icon = icon,
-			label = locale.t(key),
-			tooltip = if keys then `{label}  {ui.shortcut_text(keys)}` else label,
+			label = named,
+			tooltip = tip,
 			tooltip_side = "top",
 			size = "md",
 			on_click = on_click,
@@ -779,7 +964,7 @@ local StageView = ui.component(function(st: Stage): Node
 				end, function(): boolean
 					local s = st.shown:get()
 					return s == nil or s.index <= 1
-				end),
+				end, "ds.lightbox.previous_item", "pageup"),
 				ui.text {
 					function(): string
 						local s = st.shown:get()
@@ -795,51 +980,68 @@ local StageView = ui.component(function(st: Stage): Node
 				end, function(): boolean
 					local s = st.shown:get()
 					return s == nil or s.index >= #s.items
-				end),
+				end, "ds.lightbox.next_item", "pagedown"),
 			}
 		)
 	)
-	table.insert(island_props, divider())
-	table.insert(island_props, button("minus", "ds.lightbox.zoom_out", "cmd+-", function()
-		step(-1)
-	end))
-	table.insert(island_props, ui.button {
-		label = locale.t("ds.lightbox.fit_or_own"),
-		tooltip = locale.s("ds.lightbox.fit_tip", { fit = ui.shortcut_text("cmd+0"), actual = ui.shortcut_text("cmd+1") }),
-		tooltip_placement = { side = "top", offset = 6 },
-		h = "$zeron.island.control",
-		min_w = 48,
-		px = "$space.1",
-		justify = "center",
-		rounded = "$zeron.icon_button.radius",
-		bg = "#00000000",
-		color = "$text.secondary",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = control.ring,
-		cursor = "pointer",
-		on_click = function()
-			toggle_at(nil, nil)
-		end,
-		on_focus = function()
-			held:set(true)
-		end,
-		on_blur = function()
-			held:set(false)
-			poke()
-		end,
-		ui.text { zoom_label, tabular = true, text_size = "$font.size.sm" },
-	})
-	table.insert(island_props, button("plus", "ds.lightbox.zoom_in", "cmd+=", function()
-		step(1)
-	end))
-	table.insert(island_props, divider())
-	table.insert(island_props, button("copy", "ds.lightbox.copy_image", "cmd+c", function()
-		local it = item()
-		if it then
-			copy_image(it)
-		end
-	end))
+	local picture_tools: { Node } = {
+		divider(),
+		button("minus", "ds.lightbox.zoom_out", "cmd+-", function()
+			step(-1)
+		end),
+		ui.button {
+			label = locale.t("ds.lightbox.fit_or_own"),
+			tooltip = locale.s("ds.lightbox.fit_tip", { fit = ui.shortcut_text("cmd+0"), actual = ui.shortcut_text("cmd+1") }),
+			tooltip_placement = { side = "top", offset = 6 },
+			h = "$zeron.island.control",
+			min_w = 48,
+			px = "$space.1",
+			justify = "center",
+			rounded = "$zeron.icon_button.radius",
+			bg = "#00000000",
+			color = "$text.secondary",
+			hover = { bg = "$hover", color = "$text.primary" },
+			active = { bg = "$pressed", color = "$text.primary" },
+			focus = control.ring,
+			cursor = "pointer",
+			on_click = function()
+				toggle_at(nil, nil)
+			end,
+			on_focus = function()
+				held:set(true)
+			end,
+			on_blur = function()
+				held:set(false)
+				poke()
+			end,
+			ui.text { zoom_label, tabular = true, text_size = "$font.size.sm" },
+		},
+		button("plus", "ds.lightbox.zoom_in", "cmd+=", function()
+			step(1)
+		end),
+		divider(),
+		button("copy", "ds.lightbox.copy_image", "cmd+c", function()
+			local it = item()
+			if it then
+				copy_image(it)
+			end
+		end),
+	}
+	table.insert(
+		island_props,
+		ui.show(
+			function(): boolean
+				return film() == nil
+			end,
+			ui.row { gap = "$zeron.island.gap", items = "center", table.unpack(picture_tools) },
+			ui.row {
+				gap = "$zeron.island.gap",
+				items = "center",
+				divider(),
+				button("arrow-up-right", "ds.video_player.open_system", nil, player.open_system),
+			}
+		)
+	)
 	table.insert(island_props, button("close", "common.close", "escape", function()
 		st.close()
 	end))
@@ -851,11 +1053,12 @@ local StageView = ui.component(function(st: Stage): Node
 		focusable = true,
 		label = function(): string
 			local it = item()
-			return if it then locale.s("ds.lightbox.image_named", { name = it.name }) else locale.s("ds.lightbox.image")
+			return if it then locale.s(if it.video then "ds.lightbox.video_named" else "ds.lightbox.image_named", { name = it.name }) else locale.s("ds.lightbox.image")
 		end,
 		focus = { border = 0 },
 		on_key = on_key,
 		on_mount = function(el)
+			stage_el = el
 			el:focus()
 			if gone() and not ready then
 				ready = true
@@ -879,6 +1082,9 @@ local StageView = ui.component(function(st: Stage): Node
 			local it = item()
 			if not it then
 				return nil
+			end
+			if it.video then
+				return { ui.menu_item { label = locale.t("ds.video_player.open_system"), on_click = player.open_system } }
 			end
 			local items: { Node } = {
 				ui.menu_item {
@@ -1010,6 +1216,9 @@ local StageView = ui.component(function(st: Stage): Node
 				return ui.raw(geo().r, "the thumbnail's corner squaring as the picture grows from it")
 			end,
 			shadow = "$zeron.lightbox.shadow",
+			bg = function(): string
+				return if film() then "$zeron.lightbox.film" else "#00000000"
+			end,
 			pointer_events = "none",
 			opacity = function(): number
 				return math.clamp(st.alpha:get(), 0, 1)
@@ -1252,6 +1461,21 @@ local StageView = ui.component(function(st: Stage): Node
 				ui.text { locale.t("ds.lightbox.gone"), text_size = "$font.size.sm", color = "$text.secondary" },
 			}
 		),
+		ui.show(
+			coming,
+			ui.column {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				pointer_events = "none",
+				status.Spinner { size = 20, ink = "$text.secondary" },
+			}
+		),
+		player.view(),
 		ui.column {
 			absolute = true,
 			left = 0,
@@ -1263,7 +1487,9 @@ local StageView = ui.component(function(st: Stage): Node
 				local lift = st.lift:get()
 				return math.clamp(if st.leaving:get() then lift else (lift - 0.6) / 0.4, 0, 1)
 			end,
-			ui.row(island_props),
+			ui.show(function(): boolean
+				return not player.full()
+			end, ui.row(island_props)),
 		},
 		toast.Host {
 			front = function(): boolean

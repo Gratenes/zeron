@@ -53,6 +53,7 @@ mod errors;
 mod favicons;
 mod files;
 mod video_fetch;
+mod video_player;
 mod fonts;
 mod github;
 mod haptics;

@@ -1,6 +1,7 @@
 local opened_at = 0
 local Icon = require("@self/icon")
 local Markdown = require("@self/markdown")
+local MarkdownFind = require("@self/markdown_find")
 local UserMessage = require("@self/user_message")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
@@ -686,6 +687,69 @@ local function aside_blocks(id: string): { Block }
 	return if ok and type(list) == "table" then list else {}
 end
 
+type Part = { key: string, film: boolean, entries: { ReplyPicture.Entry } }
+-- What an `images` block shows: a video by its poster, where it can be played.
+local function shown_entries(b: Block, pictures: ReplyPicture.Pictures): { ReplyPicture.Entry }
+	local out: { ReplyPicture.Entry } = {}
+	for _, it: any in b.images or {} do
+		local film = if type(it.video) == "table" and it.video.path and pictures.play then it.video else nil
+		table.insert(out, { src = it.path, alt = it.name or "", video = film })
+	end
+	return out
+end
+
+-- Every picture and video `m` shows, as the viewer goes through them, added to `out`.
+local function shown_by(m: Message, props: Props, out: { Lightbox.Item })
+	if m.role == "user" then
+		local n = 0
+		for _, a in m.attachments or {} do
+			if a.kind == "image" and a.src and a.src ~= "" then
+				n += 1
+				local pictures = props.sent_pictures
+				local e = { src = a.src, alt = a.name }
+				local it = if pictures and (m :: any).here ~= true
+					then ReplyPicture.item(pictures, e, `message:{m.id}`)
+					else { src = a.src, name = a.name, path = a.src, group = `message:{m.id}` } :: Lightbox.Item
+				-- (Its thumbnail goes by its place: ds/user_message.luau.)
+				it.key = tostring(n)
+				table.insert(out, it)
+			end
+		end
+	elseif m.role == "assistant" then
+		local group = `reply:{m.id}`
+		local seen: { [string]: boolean } = {}
+		local function add(pictures: ReplyPicture.Pictures, e: ReplyPicture.Entry)
+			if e.src ~= "" and not seen[e.src] then
+				seen[e.src] = true
+				table.insert(out, ReplyPicture.item(pictures, e, group))
+			end
+		end
+		local function words(text: string?)
+			local pictures = props.pictures
+			if pictures and text then
+				for _, e in MarkdownFind.pictures(text) do
+					if pictures.resolve(e.src) ~= nil then
+						add(pictures, e)
+					end
+				end
+			end
+		end
+		local blocks = m.blocks or (if m.runs then aside_blocks(m.id) else nil)
+		for _, b in blocks or {} do
+			if b.kind == "images" and props.sent_pictures then
+				for _, e in shown_entries(b, props.sent_pictures) do
+					add(props.sent_pictures, e)
+				end
+			elseif b.kind == "text" then
+				words(b.text)
+			end
+		end
+		if not blocks then
+			words(m.text)
+		end
+	end
+end
+
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, sub_key: string?): Node
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
@@ -731,45 +795,53 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			local shown = view.shown_pictures :: ReplyPicture.Pictures
 			local group = `reply:{m.id}`
 			local function entries(): { ReplyPicture.Entry }
-				local out = {}
-				for _, it in brow:get().images or {} do
-					table.insert(out, { src = it.path, alt = it.name or "" })
-				end
-				return out
+				return shown_entries(brow:get(), shown)
 			end
-			local pictures = ui.presence(function(): string
-				return if #(brow:get().images or {}) > 1 then "run" else "one"
-			end, function(kind: string): Node
-				if kind == "run" then
-					return ReplyPicture.Run { pictures = shown, items = entries, group = group, set = entries }
-				end
-				local first = entries()[1] or { src = "", alt = "" }
-				return ReplyPicture.Single { pictures = shown, src = first.src, alt = first.alt, group = group, set = entries }
-			end, { w_full = true, min_w = 0 })
-			local play = shown.play
-			if not play then
-				return pictures
+			local function pictures_of(list: () -> { ReplyPicture.Entry }): Node
+				return ui.presence(function(): string
+					return if #list() > 1 then "run" else "one"
+				end, function(kind: string): Node
+					if kind == "run" then
+						return ReplyPicture.Run { pictures = shown, items = list, group = group, set = entries }
+					end
+					local first = list()[1] or { src = "", alt = "" }
+					return ReplyPicture.Single { pictures = shown, src = first.src, alt = first.alt, group = group, set = entries }
+				end, { w_full = true, min_w = 0 })
 			end
-			local videos = ui.computed(function(): { any }
-				local out = {}
-				for _, it in brow:get().images or {} do
-					if type(it.video) == "table" and it.video.path then
-						table.insert(out, it)
+			-- (A video has a card to itself, the pictures between them kept together.)
+			local parts = ui.computed(function(): { Part }
+				local out: { Part } = {}
+				for _, e in entries() do
+					local last = out[#out]
+					if last and not last.film and not e.video then
+						table.insert(last.entries, e)
+					else
+						table.insert(out, { key = e.src, film = e.video ~= nil, entries = { e } })
 					end
 				end
 				return out
 			end)
-			return ui.column {
-				w_full = true,
-				min_w = 0,
-				gap = "$space.2",
-				pictures,
-				ui.each(videos, function(it: any): Node
-					return ReplyPicture.VideoLine { video = it.video, name = it.name, play = play }
-				end, { key = function(it: any): string
-					return it.id or it.video.path
-				end, w_full = true, gap = "$space.1" }),
-			}
+			return ui.show(function(): boolean
+				for _, p in parts:get() do
+					if p.film then
+						return true
+					end
+				end
+				return false
+			end, function(): Node
+				return ui.each(parts, function(p: Part, _i: number, row: State<Part>): Node
+					if p.film then
+						return ReplyPicture.VideoCard { pictures = shown, entry = p.entries[1], group = group, set = entries }
+					end
+					return pictures_of(function(): { ReplyPicture.Entry }
+						return (row:get() or p).entries
+					end)
+				end, { key = function(p: Part): string
+					return `{if p.film then "film" else "pictures"}:{p.key}`
+				end, w_full = true, gap = "$space.3" })
+			end, function(): Node
+				return pictures_of(entries)
+			end)
 		end
 		if b.kind == "display_failed" then
 			local tool = (b :: any).tool
@@ -2384,11 +2456,34 @@ local function Transcript(props: Props): Node
 			snap = true,
 		}
 	end
+	-- The viewer goes through all this conversation shows (as far back as it is loaded), and
+	-- closes, a video in it stopping, as another conversation comes or this one leaves.
+	local function gallery(key: string): ({ Lightbox.Item }?, number?)
+		local items: { Lightbox.Item } = {}
+		for i = 1, count:peek() do
+			local m = messages:at(i)
+			if m then
+				shown_by(m, props, items)
+			end
+		end
+		for i, it in items do
+			if `{it.group}:{it.key}` == key then
+				return items, i
+			end
+		end
+		return nil, nil
+	end
+	local withdraw = Lightbox.provide(gallery)
+	ui.on_cleanup(function()
+		withdraw()
+	end)
 	local placed = ui.use_state(0)
 	local function fresh(id: string?)
 		if id == showing then
 			return
 		end
+		withdraw()
+		withdraw = Lightbox.provide(gallery)
 		showing = id
 		shown_turn += 1
 		opened_at = ui.now()

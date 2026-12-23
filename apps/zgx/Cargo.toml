@@ -26,6 +26,8 @@ zgx-run = { git = "https://github.com/Gratenes/zgx", rev = "dde7a60c28a3f96cf453
 image = { version = "0.25.10", default-features = false, features = ["webp", "ico"] }
 ureq = { version = "2", features = ["json"] }
 png = "0.18"
+# The names the video player's server knows its videos by (src/video_player.rs).
+getrandom = "0.3"
 fontdb = "0.23"
 ttf-parser = "0.25"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }

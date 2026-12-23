@@ -8,6 +8,7 @@ local Motion = require("@self/motion")
 local locale = require("@self/locale")
 local toast = require("@self/toast")
 local Links = require("@ds/links")
+local VideoPlayer = require("@self/video_player")
 
 local M = {}
 
@@ -23,8 +24,15 @@ export type Picture = {
 export type Pictures = {
 	resolve: (src: string) -> Picture?,
 	fetch: (src: string) -> (),
+	-- Fork (inline video): a shown video played here (a promise of `VideoPlayer.Opened`),
+	-- done with, or opened in the system player.
+	play: ((path: string, bytes: number?) -> any)?,
+	stop: ((token: string) -> ())?,
+	open_system: ((path: string, bytes: number?) -> any)?,
 }
-export type Entry = { src: string, alt: string }
+-- A video the chat shows: `src` is then its poster.
+export type Film = { path: string, bytes: number?, duration_ms: number? }
+export type Entry = { src: string, alt: string, video: Film? }
 export type Props = {
 	pictures: Pictures,
 	src: string,
@@ -66,6 +74,8 @@ local function measures(): { [string]: number }
 		INSET = n("zeron.prose.picture.tray.inset", 4),
 		ROW = n("zeron.prose.picture.tray.row", 300),
 		CONTROL = n("zeron.prose.picture.control.inset", 6),
+		FILM_W = n("zeron.prose.picture.film.w", 720),
+		FILM_H = n("zeron.prose.picture.film.h", 460),
 		THUMB_W = n("zeron.prose.picture.thumb.w", 240),
 		THUMB_H = n("zeron.prose.picture.thumb.h", 160),
 	}
@@ -296,21 +306,64 @@ local function follow(pictures: Pictures, src: string)
 	end)
 end
 
+local function film_of(pictures: Pictures, film: Film?): VideoPlayer.Video?
+	local play = pictures.play
+	if not film or not play then
+		return nil
+	end
+	return {
+		path = film.path,
+		bytes = film.bytes,
+		duration_ms = film.duration_ms,
+		play = function(): any
+			return play(film.path, film.bytes)
+		end,
+		stop = function(token: string)
+			if pictures.stop then
+				pictures.stop(token)
+			end
+		end,
+		open_system = function(): any
+			return if pictures.open_system then pictures.open_system(film.path, film.bytes) else nil
+		end,
+	}
+end
+
+-- `e` as the viewer has it, in `group`: its picture (a video's poster) read when it is come
+-- to, if it wasn't before.
+function M.item(pictures: Pictures, e: Entry, group: string): Lightbox.Item
+	local function live(): any
+		local p = now_of(pictures, e.src)
+		if p.state == "ready" and p.src then
+			local w, h = size_of(p.src)
+			return { src = p.src, path = if p.here then p.path else nil, w = w, h = h }
+		end
+		return { failed = p.state == "failed" }
+	end
+	local now = live()
+	return {
+		src = now.src or "",
+		name = name_of(e),
+		key = e.src,
+		group = group,
+		path = now.path,
+		w = now.w,
+		h = now.h,
+		video = film_of(pictures, e.video),
+		live = live,
+		fetch = function()
+			pictures.fetch(e.src)
+		end,
+	}
+end
+
 local function open_among(pictures: Pictures, set: () -> { Entry }, src: string, group: string)
 	local items: { Lightbox.Item } = {}
 	local at = 1
 	for _, e in set() or EMPTY_ENTRIES do
-		local p = pictures.resolve(e.src)
-		if p and p.state == "ready" and p.src and not BROKEN:peek()[p.src] then
-			local w, h = size_of(p.src)
-			table.insert(items, {
-				src = p.src,
-				name = name_of(e),
-				key = e.src,
-				path = if p.here then p.path else nil,
-				w = w,
-				h = h,
-			})
+		local it = M.item(pictures, e, group)
+		if it.video or it.src ~= "" then
+			table.insert(items, it)
 			if e.src == src then
 				at = #items
 			end
@@ -708,57 +761,202 @@ local function size_label(bytes: number?): string?
 end
 M.size_label = size_label
 
-export type VideoLineProps = {
-	video: { path: string, bytes: number?, duration_ms: number? },
-	name: string?,
-	play: (path: string, bytes: number?) -> any,
+export type VideoCardProps = {
+	pictures: Pictures,
+	entry: Entry,
+	group: string,
+	set: () -> { Entry },
 }
 
--- Fork (inline video): under a shown video's poster, a line that opens the clip in the
--- system player (fetching it from the chat's device first when it's elsewhere).
-M.VideoLine = ui.component(function(props: VideoLineProps): Node
-	local state = ui.use_state("idle" :: string)
-	local why = ui.use_state(nil :: string?)
-	local v = props.video
-	local facts = {}
-	for _, part in { duration_label(v.duration_ms), size_label(v.bytes) } do
+-- Fork (inline video): a video the chat shows: its poster the message's whole width, in the
+-- video's shape. One taller than the card stands in the middle of it, its own poster dim and
+-- blurred on either side. Clicked, it plays in the viewer.
+M.VideoCard = ui.component(function(props: VideoCardProps): Node
+	local m = measures()
+	local pictures, e = props.pictures, props.entry
+	local film: Film = e.video or { path = e.src }
+	local name = name_of(e)
+	follow(pictures, e.src)
+	local poster = ui.computed(function(): string
+		local p = now_of(pictures, e.src)
+		return if p.state == "ready" then p.src or "" else ""
+	end)
+	local width = ui.use_state(m.FILM_W)
+	local hovered = ui.use_state(false)
+	local focused = ui.use_state(0)
+	local function shape(): number
+		local w, h = size_of(poster:get())
+		return if w and h then w / h else 16 / 9
+	end
+	local function card(): number
+		return math.max(shape(), width:get() / m.FILM_H)
+	end
+	local function stands(): boolean
+		return card() > shape() * 1.02
+	end
+	local function open()
+		open_among(pictures, props.set, e.src, props.group)
+	end
+	local function open_system()
+		local ok, promise = pcall(function(): any
+			return if pictures.open_system then pictures.open_system(film.path, film.bytes) else nil
+		end)
+		local function failed(err: any)
+			local why = if type(err) == "table" then err.message else err
+			toast.show { title = locale.s("ds.video_player.system_failed"), body = M.plain(if why then tostring(why) else nil), tone = "danger" }
+		end
+		if not ok or not promise then
+			failed(if ok then nil else promise)
+			return
+		end
+		promise:after(nil, failed)
+	end
+	local function broke(why: any)
+		local f = poster:peek()
+		if f ~= "" and not BROKEN:peek()[f] then
+			BROKEN:set_key(f, M.plain(tostring(why)) or "")
+		end
+	end
+	local facts: { string } = {}
+	for _, part in { duration_label(film.duration_ms), size_label(film.bytes) } do
 		if part then
 			table.insert(facts, part)
 		end
 	end
-	local words = ui.computed(function(): string
-		local s = state:get()
-		if s == "failed" then
-			local reason = why:get()
-			return if reason then `Couldn't open the video: {reason}` else "Couldn't open the video"
-		end
-		local base = if s == "fetching" then "Fetching video…" else "Play video"
-		return if #facts > 0 then `{base} · {table.concat(facts, " · ")}` else base
-	end)
-	return M.Line {
-		icon = "action-play" :: any,
-		words = function(): string
-			return words:get()
+	local function over(): boolean
+		return hovered:get() or focused:get() > 0
+	end
+	local inner = m.R - m.CONTROL
+	local frame: { [any]: any } = {
+		class = "video-card",
+		relative = true,
+		w_full = true,
+		aspect = card,
+		rounded = "$zeron.prose.picture.radius",
+		overflow = "hidden",
+		border = 1,
+		border_over = true,
+		border_color = "$border",
+		bg = "$zeron.lightbox.film",
+		focusable = true,
+		role = "button",
+		label = locale.s("ds.reply_picture.play_named", { name = name }),
+		cursor = "pointer",
+		focus = control.ring,
+		on_click = open,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
 		end,
-		on_click = function()
-			if state:peek() == "fetching" then
-				return
-			end
-			state:set("fetching")
-			why:set(nil)
-			local ok, promise = pcall(props.play, v.path, v.bytes)
-			if not ok or not promise then
-				state:set("failed")
-				why:set(if ok then nil else M.plain(tostring(promise)))
-				return
-			end
-			promise:after(function()
-				state:set("idle")
-			end, function(err: any)
-				state:set("failed")
-				why:set(M.plain(tostring(err)))
-			end)
+		on_focus = function()
+			focused:set(focused:peek() + 1)
 		end,
+		on_blur = function()
+			focused:set(math.max(0, focused:peek() - 1))
+		end,
+		on_resize = function(s: { w: number, h: number })
+			if math.abs(width:peek() - s.w) >= 0.5 then
+				width:set(s.w)
+			end
+		end,
+		ui.show(stands, function(): Node
+			return ui.image {
+				src = function(): string
+					return poster:get()
+				end,
+				aria_hidden = true,
+				absolute = true,
+				left = 0,
+				top = 0,
+				w_full = true,
+				h_full = true,
+				fit = "cover",
+				blur = 28,
+				opacity = 0.5,
+			}
+		end),
+		ui.image {
+			src = function(): string
+				return poster:get()
+			end,
+			aria_hidden = true,
+			absolute = true,
+			left = 0,
+			top = 0,
+			w_full = true,
+			h_full = true,
+			fit = "contain",
+			on_error = broke,
+			on_load = function(sz: { w: number, h: number })
+				decoded(poster:peek(), sz)
+			end,
+		},
+		ui.column {
+			absolute = true,
+			left = 0,
+			top = 0,
+			right = 0,
+			bottom = 0,
+			items = "center",
+			justify = "center",
+			pointer_events = "none",
+			ui.div {
+				scale = Motion.tween(ui.computed(function(): number
+					return if over() then 1.06 else 1
+				end), { duration = 160, ease = Motion.EASE }),
+				VideoPlayer.PlayMark(60),
+			},
+		},
+		if #facts > 0
+			then ui.row(glass.style({
+				absolute = true,
+				left = m.CONTROL + 2,
+				bottom = m.CONTROL + 2,
+				h = 24,
+				px = "$space.2",
+				items = "center",
+				rounded = "$radius.md",
+				pointer_events = "none",
+				ui.text { table.concat(facts, " · "), literal = true, tabular = true, text_size = "$font.size.sm", color = "$text.primary" },
+			}, "island"))
+			else nil,
+		if pictures.open_system
+			then ui.row {
+				absolute = true,
+				top = m.CONTROL,
+				right = m.CONTROL,
+				opacity = Motion.tween(ui.computed(function(): number
+					return if over() then 1 else 0
+				end), { duration = 140, ease = Motion.EASE }),
+				pointer_events = function(): string
+					return if over() then "auto" else "none"
+				end,
+				control_button("arrow-up-right", locale.t("ds.video_player.open_system"), inner, open_system, function(on: boolean)
+					focused:set(math.max(0, focused:peek() + (if on then 1 else -1)))
+				end),
+			}
+			else nil,
+	}
+	for k, v in Lightbox.source(props.group, e.src, m.R) do
+		frame[k] = v
+	end
+	return ContextMenu {
+		ring = "$zeron.prose.picture.radius",
+		label = locale.t("ds.reply_picture.video_actions"),
+		w = "100%",
+		items = function(): any
+			local entries: { any } = {
+				{ label = locale.t("ds.video_player.play"), icon = "action-play", on_select = open },
+			}
+			if pictures.open_system then
+				table.insert(entries, { label = locale.t("ds.video_player.open_system"), icon = "arrow-up-right", on_select = open_system })
+			end
+			table.insert(entries, { separator = true })
+			table.insert(entries, { label = locale.t("ds.reply_picture.copy_path"), icon = "copy", on_select = function()
+				copy_path(film.path)
+			end })
+			return entries
+		end,
+		ui.div(frame),
 	}
 end)
 
