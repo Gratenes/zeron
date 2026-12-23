@@ -642,7 +642,7 @@ function M.PlayMark(size: number): Node
 		color = "$text.primary",
 		pointer_events = "none",
 		-- (A triangle looks centred a little right of where it is.)
-		ui.div { pl = "$zeron.space.hair", Icon { name = "action-play", size = math.floor(size * 0.42) } },
+		ui.div { pl = "$zeron.space.hair", Icon { name = "action-play", size = math.floor(size * 0.52) } },
 	}, "island"))
 end
 
