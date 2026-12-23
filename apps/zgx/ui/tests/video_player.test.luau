@@ -53,7 +53,16 @@ local function says(app: any, value: any)
 	expect(app:error()).to_be_nil()
 end
 local function viewer_open(app: any): boolean
-	return app:state("ds/lightbox.luau::open") ~= nil
+	-- (A state is named by its file's path as the system writes it: Windows its own way.)
+	for _, name in { "ds/lightbox.luau::open", "ds\\lightbox.luau::open" } do
+		local there, open = pcall(function(): any
+			return app:state(name)
+		end)
+		if there then
+			return open ~= nil
+		end
+	end
+	error("no viewer's state")
 end
 
 test("a shown video is a card the message's whole width in its own shape, naming its length and size", function()
