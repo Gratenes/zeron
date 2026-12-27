@@ -584,6 +584,26 @@ fn stop(core: &EngineCore, everything: Option<&str>) -> String {
         .expect("queue interrupt")
 }
 
+async fn late_stop(core: &EngineCore, pressed_at: i64, seen: String) -> zeron_doc::SessionCommandStatus {
+    let late = zeron_doc::SessionCommandEntry {
+        id: "late-stop".into(),
+        issued_by: "phone".into(),
+        issued_at: pressed_at,
+        based_on: Some(zeron_doc::CommandBasedOn {
+            turn_id: Some(seen),
+            frontier: None,
+        }),
+        expires_at: None,
+        status: zeron_doc::SessionCommandStatus::Pending,
+        resolution: None,
+        payload: SessionCommandPayload::Interrupt { everything: None },
+    };
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle.doc().queue_command(&late).unwrap();
+    core.doc_host.drain_commands(&handle).await;
+    acted_on(core, "late-stop").await
+}
+
 async fn acted_on(core: &EngineCore, command_id: &str) -> zeron_doc::SessionCommandStatus {
     let status = || {
         core.doc_host
@@ -618,6 +638,29 @@ async fn opening_turn(core: &EngineCore, prompts: &Mutex<Vec<String>>) {
 
 fn ran(prompts: &Mutex<Vec<String>>, text: &str) -> usize {
     prompts.lock().unwrap().iter().filter(|p| *p == text).count()
+}
+
+fn held_texts(core: &EngineCore) -> Vec<String> {
+    let queue = core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap();
+    queue.into_iter().filter(|row| row.held).map(|row| row.text).collect()
+}
+
+async fn stop_everything(core: &EngineCore) {
+    let stopped = stop(core, Some(&uuid::Uuid::new_v4().to_string()));
+    acted_on(core, &stopped).await;
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "the turn to stop").await;
+}
+
+async fn resume_everything(core: &EngineCore) {
+    let resume = core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::ResumeStopped { stop_id: None })
+        .unwrap();
+    assert_eq!(acted_on(core, &resume).await, zeron_doc::SessionCommandStatus::Applied);
+}
+
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 #[tokio::test]
@@ -723,23 +766,73 @@ async fn a_stop_for_a_turn_that_just_ended_leaves_the_next_one_alone() {
     let _ = harness.finish.send(());
     wait_for(|| ran(&prompts, "next in line") == 1, "the next turn").await;
     wait_for(|| seen().id != watched && core.sessions.turn_in_flight(CHAT), "it to show").await;
-    let late = zeron_doc::SessionCommandEntry {
-        id: "late-stop".into(),
-        issued_by: "phone".into(),
-        issued_at: pressed_at,
-        based_on: Some(zeron_doc::CommandBasedOn {
-            turn_id: Some(watched),
-            frontier: None,
-        }),
-        expires_at: None,
-        status: zeron_doc::SessionCommandStatus::Pending,
-        resolution: None,
-        payload: SessionCommandPayload::Interrupt { everything: None },
-    };
-    handle.doc().queue_command(&late).unwrap();
-    core.doc_host.drain_commands(&handle).await;
-    assert_eq!(acted_on(&core, "late-stop").await, zeron_doc::SessionCommandStatus::Superseded);
+    assert_eq!(late_stop(&core, pressed_at, watched).await, zeron_doc::SessionCommandStatus::Superseded);
     assert!(core.sessions.turn_in_flight(CHAT));
+    core.shutdown().await;
+}
+
+async fn turn_replaced_by_a_message(
+    core: &EngineCore,
+    harness: &HeldHarness,
+    prompts: &Mutex<Vec<String>>,
+) -> tempfile::TempDir {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut request = harness.requests.lock().unwrap()[0].clone();
+    request.prompt = "over here".into();
+    request.cwd = elsewhere.path().display().to_string();
+    request.resume = None;
+    let message_id = "m-over-here".to_owned();
+    let sent = SessionCommandPayload::Run { request, message_id };
+    core.doc_host.queue_command(CHAT, sent).unwrap();
+    wait_for(|| ran(prompts, "over here") == 1, "the message to replace the turn").await;
+    assert_eq!(harness.requests.lock().unwrap().len(), 2);
+    elsewhere
+}
+
+#[tokio::test]
+async fn a_stop_pressed_before_a_message_replaced_the_turn_leaves_that_message_running() {
+    for shown in [false, true] {
+        let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+        opening_turn(&core, &prompts).await;
+        wait_for(|| user_messages(&core) == ["opening"], "the turn to show").await;
+        let pressed_at = chrono::Utc::now().timestamp_millis();
+        let _elsewhere = turn_replaced_by_a_message(&core, &harness, &prompts).await;
+
+        let seen = user_message_id(&core, if shown { "over here" } else { "opening" }).unwrap();
+        let late = late_stop(&core, pressed_at, seen).await;
+        assert_eq!(late, zeron_doc::SessionCommandStatus::Superseded, "shown: {shown}");
+        settle().await;
+        assert!(core.sessions.turn_in_flight(CHAT), "shown: {shown}");
+
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let pressed_again = stop(&core, None);
+        assert_eq!(acted_on(&core, &pressed_again).await, zeron_doc::SessionCommandStatus::Applied);
+        wait_for(|| !core.sessions.turn_in_flight(CHAT), "a Stop of its own to stop it").await;
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_pressed_at_a_reply_ends_its_turn_however_slow_that_devices_clock_is() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    wait_for(|| user_messages(&core) == ["opening"], "the turn to show").await;
+    let by_that_clock = chrono::Utc::now().timestamp_millis();
+    let _elsewhere = turn_replaced_by_a_message(&core, &harness, &prompts).await;
+    let reply = SessionMessageEntry {
+        id: "the-reply".into(),
+        role: MessageRole::Assistant,
+        parts: vec![MessagePart::Text { id: "t".into(), text: "on it".into() }],
+        created_at: chrono::Utc::now().timestamp_millis(),
+        device_id: "engine".into(),
+        status: Some(zeron_doc::MessageStatus::Streaming),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    core.doc_host.open(CHAT).unwrap().doc().push_message(&reply).unwrap();
+    let late = late_stop(&core, by_that_clock, reply.id).await;
+    assert_eq!(late, zeron_doc::SessionCommandStatus::Applied);
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "the turn it was pressed at to stop").await;
     core.shutdown().await;
 }
 
@@ -786,12 +879,20 @@ async fn stop_everything_holds_what_was_sent_and_queued_until_asked() {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(*prompts.lock().unwrap(), ["opening"], "nothing restarts by itself");
         assert_eq!(user_messages(&core), ["opening"], "a held message is in one place");
+        assert_eq!(held_texts(&core), ["do this now", "later one", "later two"]);
         core.doc_host.send_queued_now(CHAT, "m-mid").await.expect("send it now");
         wait_for(|| ran(&prompts, "do this now") == 1, "Send now to send it").await;
-        for text in ["later one", "later two"] {
+        for (text, left) in [("later one", 2), ("later two", 1)] {
             let _ = harness.finish.send(());
-            wait_for(|| ran(&prompts, text) == 1, "the rest to follow").await;
+            wait_for(|| !core.sessions.turn_in_flight(CHAT), "the turn to end").await;
+            settle().await;
+            assert_eq!(ran(&prompts, text), 0, "each waits to be sent");
+            assert_eq!(held_texts(&core).len(), left);
+            let queue = core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap();
+            core.doc_host.send_queued_now(CHAT, &queue[0].id).await.expect("send it now");
+            wait_for(|| ran(&prompts, text) == 1, "Send now to send the next").await;
         }
+        assert!(queue_texts(&core).is_empty());
         assert_eq!(
             *prompts.lock().unwrap(),
             ["opening", "do this now", "later one", "later two"]
@@ -812,9 +913,9 @@ async fn stop_everything_holds_messages_the_agent_accepted_but_never_started() {
     }
     let stopped = stop(&core, Some("stop-1"));
     acted_on(&core, &stopped).await;
-    wait_for(|| queue_texts(&core) == ["first steer", "second steer"], "both to be held").await;
+    wait_for(|| held_texts(&core) == ["first steer", "second steer"], "both to be held").await;
     assert_eq!(user_messages(&core), ["opening"]);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    settle().await;
     assert_eq!(*prompts.lock().unwrap(), ["opening"]);
     core.shutdown().await;
 }
@@ -844,7 +945,7 @@ async fn a_plain_stop_reruns_steers_the_agent_never_started_in_order() {
 }
 
 #[tokio::test]
-async fn resume_after_stop_everything_continues_the_turn_and_then_the_held_messages() {
+async fn resume_after_stop_everything_continues_the_turn_and_leaves_what_was_held() {
     let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
     opening_turn(&core, &prompts).await;
     core.doc_host.queue_message(CHAT, "later", Vec::new()).unwrap();
@@ -863,16 +964,206 @@ async fn resume_after_stop_everything_continues_the_turn_and_then_the_held_messa
     assert!(prompts.lock().unwrap()[1].contains("opening"));
     assert_eq!(user_messages(&core), ["opening"]);
     assert!(core.sessions.session_status(CHAT).unwrap().stopped.is_none());
-    assert_eq!(queue_texts(&core), ["later"]);
+    assert_eq!(held_texts(&core), ["later"]);
     let _ = harness.finish.send(());
-    wait_for(|| ran(&prompts, "later") == 1, "the held message to follow").await;
-    let again = core
-        .doc_host
-        .queue_command(CHAT, SessionCommandPayload::ResumeStopped { stop_id: None })
-        .unwrap();
-    acted_on(&core, &again).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(prompts.lock().unwrap().len(), 3, "resuming again does nothing");
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "the resumed turn to end").await;
+    resume_everything(&core).await;
+    settle().await;
+    assert_eq!(prompts.lock().unwrap().len(), 2, "resuming again does nothing");
+    assert_eq!(held_texts(&core), ["later"], "it waits for the person");
+    let id = core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap()[0].id.clone();
+    core.doc_host.send_queued_now(CHAT, &id).await.unwrap();
+    wait_for(|| ran(&prompts, "later") == 1, "it to go once sent").await;
+    assert!(queue_texts(&core).is_empty());
+    core.shutdown().await;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LetGo {
+    SendNow,
+    SteerNow,
+    ReleaseAfterAnEdit,
+}
+
+async fn let_go(steering: SteeringMode, how: LetGo, when: &str) {
+    let case = format!("{steering:?} {how:?} {when}");
+    let (core, harness, prompts) = setup(steering).await;
+    opening_turn(&core, &prompts).await;
+    let queue = |text: &str| {
+        core.doc_host.queue_message_with_behavior(CHAT, text, Vec::new(), true).unwrap()
+    };
+    let (_first, id) = (queue("first"), queue("second"));
+    stop_everything(&core).await;
+    assert_eq!(held_texts(&core), ["first", "second"], "{case}");
+    if when != "before" {
+        resume_everything(&core).await;
+        wait_for(|| prompts.lock().unwrap().len() == 2, "the turn to go on").await;
+    }
+    if when == "after" {
+        let _ = harness.finish.send(());
+        wait_for(|| !core.sessions.turn_in_flight(CHAT), "it to end").await;
+    }
+    settle().await;
+    assert_eq!(held_texts(&core), ["first", "second"], "{case}");
+    match how {
+        LetGo::SendNow => {
+            assert!(core.doc_host.send_queued_now(CHAT, &id).await.unwrap(), "{case}");
+        }
+        LetGo::SteerNow => {
+            assert!(core.doc_host.steer_queued_now(CHAT, &id).await.unwrap(), "{case}");
+        }
+        LetGo::ReleaseAfterAnEdit => {
+            let begun = core.doc_host.begin_queued_message_edit(CHAT, &id, "phone", "view").await;
+            let BeginQueueEditOutcome::Acquired { lease_id, .. } = begun.unwrap() else {
+                panic!("the edit is acquired");
+            };
+            let action = FinishQueueEditAction::ReleaseUnchanged;
+            let released = core
+                .doc_host
+                .finish_queued_message_edit(CHAT, &id, &lease_id, action, None, None)
+                .await
+                .unwrap();
+            assert!(matches!(released, FinishQueueEditOutcome::Released), "{case}");
+        }
+    }
+    if when == "during" {
+        settle().await;
+        if ran(&prompts, "second") == 0 {
+            let _ = harness.finish.send(());
+        }
+    }
+    wait_for(|| ran(&prompts, "second") == 1, &format!("{case}: it to run")).await;
+    settle().await;
+    assert_eq!(held_texts(&core), ["first"], "{case}: the other stays held");
+    assert_eq!(queue_texts(&core), ["first"], "{case}");
+    assert_eq!(ran(&prompts, "second"), 1, "{case}");
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_message_can_be_let_go_before_a_resume_during_one_and_after_it() {
+    let mut cases = Vec::new();
+    for steering in [SteeringMode::TurnBoundary, SteeringMode::StepBoundary] {
+        for how in [LetGo::SendNow, LetGo::SteerNow, LetGo::ReleaseAfterAnEdit] {
+            cases.extend(["before", "during", "after"].map(|when| let_go(steering, how, when)));
+        }
+    }
+    futures::stream::iter(cases).for_each_concurrent(6, |case| case).await;
+}
+
+#[tokio::test]
+async fn a_turn_stopped_as_it_started_still_goes_on_with_a_resume() {
+    let (core, _harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    wait_for(|| user_message_id(&core, "opening").is_some(), "it to show").await;
+    let id = user_message_id(&core, "opening").unwrap();
+    core.sessions.cancel_sent_messages(CHAT, vec![id]);
+    stop_everything(&core).await;
+    resume_everything(&core).await;
+    wait_for(|| ran(&prompts, "opening") == 2, "the turn to go on").await;
+    assert_eq!(user_messages(&core), ["opening"]);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn what_is_queued_after_a_stop_everything_passes_the_held_messages() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    core.doc_host.queue_message(CHAT, "held back", Vec::new()).unwrap();
+    stop_everything(&core).await;
+    resume_everything(&core).await;
+    wait_for(|| prompts.lock().unwrap().len() == 2, "the turn to go on").await;
+    core.doc_host.queue_message(CHAT, "new one", Vec::new()).unwrap();
+    settle().await;
+    assert_eq!(ran(&prompts, "new one"), 0, "it waits for the turn");
+    let _ = harness.finish.send(());
+    wait_for(|| ran(&prompts, "new one") == 1, "the new one to follow").await;
+    steer(&core, "m-mid", "right after");
+    wait_for(|| queue_texts(&core).len() == 2, "it to wait").await;
+    stop(&core, None);
+    wait_for(|| ran(&prompts, "right after") == 1, "a plain Stop to restart with it").await;
+    let _ = harness.finish.send(());
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "it to end").await;
+    settle().await;
+    assert_eq!(ran(&prompts, "held back"), 0);
+    assert_eq!(held_texts(&core), ["held back"]);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_message_after_a_stop_everything_leaves_the_held_ones_held() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    core.doc_host.queue_message(CHAT, "held back", Vec::new()).unwrap();
+    stop_everything(&core).await;
+    steer(&core, "m-new", "something new");
+    wait_for(|| ran(&prompts, "something new") == 1, "the new message to run").await;
+    let _ = harness.finish.send(());
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "it to end").await;
+    resume_everything(&core).await;
+    settle().await;
+    assert_eq!(*prompts.lock().unwrap(), ["opening", "something new"]);
+    assert_eq!(held_texts(&core), ["held back"]);
+    let id = core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap()[0].id.clone();
+    core.doc_host.steer_queued_now(CHAT, &id).await.unwrap();
+    wait_for(|| ran(&prompts, "held back") == 1, "it to go once sent").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn held_messages_stay_held_over_a_restart_and_hold_nothing_else_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, prompts) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let core = assemble_at(dir.path(), harness.clone());
+    create_chat(&core).await;
+    opening_turn(&core, &prompts).await;
+    let id = core.doc_host.queue_message(CHAT, "held back", Vec::new()).unwrap();
+    stop_everything(&core).await;
+    assert_eq!(held_texts(&core), ["held back"]);
+    core.shutdown().await;
+    drop(core);
+
+    let core = assemble_at(dir.path(), harness.clone());
+    assert_eq!(held_texts(&core), ["held back"]);
+    settle().await;
+    assert_eq!(*prompts.lock().unwrap(), ["opening"]);
+    core.doc_host.queue_message(CHAT, "fresh", Vec::new()).unwrap();
+    wait_for(|| ran(&prompts, "fresh") == 1, "a new message to go past it").await;
+    let _ = harness.finish.send(());
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "it to end").await;
+    settle().await;
+    assert_eq!(held_texts(&core), ["held back"]);
+    core.doc_host.send_queued_now(CHAT, &id).await.unwrap();
+    wait_for(|| ran(&prompts, "held back") == 1, "it to go once sent").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_message_from_another_chats_agent_goes_on_with_a_resume() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    let theirs = zeron_proto::agent_messages::agent_message("Coordinator (139d8682)", "139d8682", "one more thing");
+    core.doc_host.queue_message(CHAT, "mine", Vec::new()).unwrap();
+    steer(&core, "m-theirs", &theirs);
+    wait_for(|| queue_texts(&core).len() == 2, "both to wait").await;
+    stop_everything(&core).await;
+    assert_eq!(held_texts(&core).len(), 2);
+    settle().await;
+    assert_eq!(*prompts.lock().unwrap(), ["opening"]);
+    resume_everything(&core).await;
+    wait_for(|| prompts.lock().unwrap().len() == 2, "the turn to go on").await;
+    assert_eq!(held_texts(&core), ["mine"]);
+    let _ = harness.finish.send(());
+    wait_for(
+        || prompts.lock().unwrap().iter().any(|p| p.contains("one more thing")),
+        "the agent's message to follow",
+    )
+    .await;
+    let _ = harness.finish.send(());
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "it to end").await;
+    settle().await;
+    assert_eq!(prompts.lock().unwrap().len(), 3);
+    assert_eq!(queue_texts(&core), ["mine"]);
     core.shutdown().await;
 }
 

@@ -91,11 +91,19 @@ pub struct StopRecord {
     #[serde(default)]
     pub moved_on: bool,
     #[serde(default)]
+    pub messages: bool,
+    #[serde(default)]
     pub chats: Vec<StoppedChat>,
     #[serde(default)]
     pub tasks: Vec<DelegatedTask>,
     #[serde(default)]
     pub turns: Vec<String>,
+}
+
+impl StopRecord {
+    fn has_more_to_do(&self) -> bool {
+        self.own_turn || self.messages || !self.chats.is_empty() || !self.tasks.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -371,6 +379,7 @@ impl Delegations {
                     command_id: command_id.to_owned(),
                     own_turn: false,
                     moved_on: false,
+                    messages: false,
                     chats: Vec::new(),
                     tasks: Vec::new(),
                     turns: Vec::new(),
@@ -424,7 +433,7 @@ impl Delegations {
     pub fn stopped_row(&self, chat: &str) -> Option<SessionStopped> {
         let state = lock(&self.inner.state);
         let mut row: Option<SessionStopped> = None;
-        for record in state.stops.iter().filter(|r| r.chat_id == chat) {
+        for record in state.stops.iter().filter(|r| r.chat_id == chat && r.has_more_to_do()) {
             let row = row.get_or_insert_with(|| SessionStopped {
                 since: record.at,
                 stop_ids: Vec::new(),
@@ -450,6 +459,14 @@ impl Delegations {
             .any(|r| r.chat_id == chat && !r.moved_on)
     }
 
+    pub fn note_messages(&self, chat: &str) {
+        self.update(|state| {
+            for record in state.stops.iter_mut().filter(|r| r.chat_id == chat && !r.moved_on) {
+                record.messages = true;
+            }
+        });
+    }
+
     pub fn was_resumed(&self, chat: &str, stop_id: &str) -> bool {
         lock(&self.inner.state)
             .resumed
@@ -469,6 +486,7 @@ impl Delegations {
             for record in state.stops.iter_mut().filter(|r| r.chat_id == chat && r.at < since) {
                 record.moved_on = true;
                 record.own_turn = false;
+                record.messages = false;
             }
             state
                 .stops
@@ -1498,6 +1516,22 @@ mod tests {
         store.stop_everything("alone", "s2", "c2", stopping(Some("t1"), &[]));
         store.moved_on("alone", Utc::now() + chrono::Duration::seconds(1));
         assert!(store.stopped_row("alone").is_none());
+    }
+
+    #[test]
+    fn a_stop_that_only_holds_the_persons_messages_offers_no_resume() {
+        let (dir, store) = store();
+        let only_messages = || Stopping { holds: true, ..Stopping::default() };
+        assert!(store.stop_everything("parent", "s1", "c1", only_messages()));
+        assert!(store.held_by_stop("parent"), "they stay held");
+        assert!(store.stopped_row("parent").is_none());
+
+        store.note_messages("parent");
+        let store = Delegations::open(dir.path());
+        assert_eq!(store.stopped_row("parent").unwrap().stop_ids, ["s1"], "an agent's go on with it");
+        store.moved_on("parent", Utc::now() + chrono::Duration::seconds(1));
+        assert!(store.stopped_row("parent").is_none());
+        assert!(!store.held_by_stop("parent"));
     }
 
     #[test]

@@ -81,24 +81,33 @@ more children.
 
 A message sent just before the Stop that the agent hadn't started runs next, in a fresh turn, and messages queued for
 later follow it in their order. With none, the queued messages wait until one is sent or released by hand. A message
-that itself started the turn is what the Stop stops. Two presses in a row are one Stop, and a Stop for a turn that ended
-on its own meanwhile leaves the next turn alone.
+that itself started the turn is what the Stop stops. Two presses in a row are one Stop, and a Stop only ever ends the
+turn that ran when it was pressed: if that one ended meanwhile, on its own or because a message took its place, the turn
+after it goes on.
 
 **Stop everything** (`interrupt` with `everything: <stop id>`, RPC `StopEverything`) also stops every chat below this one
 that is running, on any device, delegated or not, and disposes the results it was waiting for. Nothing starts again by
-itself, also after a restart of the engine: what was sent and never run is held at the front of the queue. Archiving the
-chat, cancelling a delegated task and quitting the app stop the same way.
+itself, also after a restart of the engine. Every message in the queues of the chats it stopped is held, what was sent
+and never run first (`held` on the queue's row). Archiving the chat, cancelling a delegated task and quitting the app
+stop the same way.
 
 **Resume everything** (`resumeStopped`, RPC `ResumeEverything`) continues the chats that stop ended, each where it left
 off, and waits for their results again. A chat that had finished, was stopped on its own, or has been sent a message
-since is left as it is. Held messages follow the resumed turn.
+since is left as it is.
+
+A held message stays in its queue until the person sends it (`SendQueuedMessageNow`, `SteerQueuedMessageNow`, or an edit
+finished with `releaseUnchanged`), before a Resume or after one. One whose images are still on their way goes once they
+land. It holds nothing else up: a message queued after the stop goes past it as the queue's own rules say, and sending
+one lets no other go. Only a message from another chat's agent goes on with a Resume, since that agent may be waiting
+for what comes of it.
 
 | RPC | Params | Reply |
 | --- | --- | --- |
 | `StopEverything` | `{ chatId }` | `{ commandId, stopId, resumable }` |
 | `ResumeEverything` | `{ chatId }` | `{ commandId }` |
 
-`Session.stopped` (`{ since, stopIds, ownTurn, chats }`) is there while there is something to resume. The chat's device
+`Session.stopped` (`{ since, stopIds, ownTurn, chats }`) is there while there is something to resume; a stop that only
+held the person's messages has nothing. The phone's core has it on its session rows. The chat's device
 says it can with the `stop-everything-v1` capability; one without it treats both stops as its old Stop, which stops the
 delegated children too, and can't resume.
 

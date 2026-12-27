@@ -2388,6 +2388,7 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         };
         a.push_queued(&row("q1")).unwrap();
         a.set_queued_text("q1", "later, edited", 2).unwrap();

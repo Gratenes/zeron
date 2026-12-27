@@ -402,6 +402,7 @@ pub(crate) struct TurnMark {
 #[derive(Debug, Default)]
 pub(crate) struct StoppedRun {
     pub(crate) ran: bool,
+    pub(crate) overtaken: bool,
     harness_id: Option<HarnessId>,
     unrun: Vec<RoutedSteer>,
 }
@@ -487,6 +488,7 @@ struct Inner {
     delegations: OnceLock<crate::delegation::Delegations>,
     held_ends: Mutex<HashMap<String, HeldEnd>>,
     resuming: Mutex<std::collections::HashSet<String>>,
+    last_turns: Mutex<HashMap<String, (i64, i64)>>,
     runtime_waits: Mutex<HashMap<String, zeron_proto::SessionWaiting>>,
     cli_shim_ready: std::sync::atomic::AtomicBool,
     wait_state: Mutex<HashMap<String, ChatWaitState>>,
@@ -753,6 +755,7 @@ impl SessionsEngine {
                 delegations: OnceLock::new(),
                 held_ends: Mutex::new(HashMap::new()),
                 resuming: Mutex::default(),
+                last_turns: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
                 cli_shim_ready: std::sync::atomic::AtomicBool::new(
                     zeron_harness::zeron_cli_bin_dir().is_some(),
@@ -1127,6 +1130,13 @@ impl SessionsEngine {
             (None, Some(began_ms)) => Some(TurnMark { run_id: None, generation: 0, began_ms }),
             _ => None,
         }
+    }
+
+    pub(crate) fn began_since(&self, chat_id: &str, turn: &TurnMark, at_ms: i64) -> bool {
+        turn.began_ms > at_ms
+            && lock(&self.inner.last_turns)
+                .get(chat_id)
+                .is_some_and(|(began, ended)| *began <= at_ms && at_ms <= *ended)
     }
 
     pub(crate) fn awaits_background(&self, chat_id: &str) -> bool {
@@ -1819,7 +1829,12 @@ impl SessionsEngine {
                     "restarting live harness to apply changed run configuration"
                 );
             }
-            self.terminate_run(chat_id, &run_id).await?;
+            let replaced = self.turn_started_ms(chat_id);
+            if self.terminate_run(chat_id, &run_id).await?
+                && let Some(began) = replaced
+            {
+                self.inner.note_turn_ended(chat_id, began);
+            }
         }
 
         if let Some(id) = &message_id
@@ -2621,18 +2636,30 @@ impl SessionsEngine {
         lock(&self.inner.dropped_sends).remove(&(chat_id.to_owned(), message_id.to_owned()))
     }
 
-    pub(crate) async fn stop_run(&self, chat_id: &str) -> Result<StoppedRun, EngineError> {
+    pub(crate) async fn stop_run(
+        &self,
+        chat_id: &str,
+        turn: Option<&TurnMark>,
+    ) -> Result<StoppedRun, EngineError> {
         const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
-        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
-            let _order = lock(&h.routed_steers);
-            h.collected.store(true, std::sync::atomic::Ordering::Release);
-            (
-                h.run_id.clone(),
-                h.runtime_config.harness_id,
-                h.routed_steers.clone(),
-                h.redeliver.clone(),
-            )
-        });
+        let target = {
+            let runs = lock(&self.inner.runs);
+            let run = runs.get(chat_id);
+            let asked = turn.and_then(|turn| turn.run_id.as_ref());
+            if run.zip(asked).is_some_and(|(run, asked)| run.run_id != *asked) {
+                return Ok(StoppedRun { overtaken: true, ..StoppedRun::default() });
+            }
+            run.map(|h| {
+                let _order = lock(&h.routed_steers);
+                h.collected.store(true, std::sync::atomic::Ordering::Release);
+                (
+                    h.run_id.clone(),
+                    h.runtime_config.harness_id,
+                    h.routed_steers.clone(),
+                    h.redeliver.clone(),
+                )
+            })
+        };
         self.note_user_stop(chat_id);
         let Some((run_id, harness_id, ledger, redeliver)) = target else {
             return Ok(StoppedRun::default());
@@ -2655,6 +2682,7 @@ impl SessionsEngine {
         }
         Ok(StoppedRun {
             ran: true,
+            overtaken: false,
             harness_id: Some(harness_id),
             unrun,
         })
@@ -2670,6 +2698,10 @@ impl SessionsEngine {
 
     pub(crate) fn expect_restart(&self, chat_id: &str) {
         lock(&self.inner.resuming).insert(chat_id.to_owned());
+    }
+
+    pub(crate) fn restarted(&self, chat_id: &str) {
+        lock(&self.inner.resuming).remove(chat_id);
     }
 
     pub(crate) fn restart_expected(&self, chat_id: &str) -> bool {
@@ -2715,6 +2747,7 @@ impl SessionsEngine {
             return Ok(false);
         }
         let answered = answered_in(&entries, &user_id);
+        self.forget_cancelled(chat_id, &user_id);
         request.resume = None;
         request.attachments = self
             .last_request(chat_id)
@@ -3709,6 +3742,12 @@ impl Inner {
                 SessionStatus::Working | SessionStatus::AwaitingInput
             );
             let was = entry.status;
+            if was_active
+                && !matches!(status, SessionStatus::Working | SessionStatus::AwaitingInput)
+                && let Some(began) = entry.started_at
+            {
+                self.note_turn_ended(chat_id, began.timestamp_millis());
+            }
             entry.waiting = waiting;
             entry.stopped = stopped;
             if status != SessionStatus::Working || !was_active {
@@ -3843,6 +3882,10 @@ impl Inner {
             row.stopped = stopped;
             changed
         });
+    }
+
+    fn note_turn_ended(&self, chat_id: &str, began_ms: i64) {
+        lock(&self.last_turns).insert(chat_id.to_owned(), (began_ms, now_ms()));
     }
 
     fn note_new_turn(&self, chat_id: &str, user_id: &str, began: Option<chrono::DateTime<Utc>>) {
@@ -10796,6 +10839,35 @@ mod tests {
                 .expect("FeedHarness serves one run per test");
             Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
         }
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_only_the_run_it_was_pressed_at() {
+        let (_feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-stop-aim";
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let live = core.sessions.turn_mark(chat).unwrap();
+        let replaced = TurnMark {
+            run_id: Some("replaced".into()),
+            ..live.clone()
+        };
+        let stopped = core.sessions.stop_run(chat, Some(&replaced)).await.unwrap();
+        assert!(stopped.overtaken && !stopped.ran);
+        assert_eq!(core.sessions.turn_mark(chat), Some(live.clone()));
+        let stopped = core.sessions.stop_run(chat, Some(&live)).await.unwrap();
+        assert!(stopped.ran && !stopped.overtaken);
+        assert!(!core.sessions.has_run(chat));
     }
 
     #[tokio::test]

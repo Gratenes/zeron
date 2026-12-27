@@ -301,6 +301,45 @@ async fn a_row_from_another_device_steers_once_its_bytes_land() {
 }
 
 #[tokio::test]
+async fn a_held_row_sent_while_its_image_is_on_the_way_goes_once_it_lands() {
+    for steer in [false, true] {
+        let rig = rig();
+        running(&rig).await;
+        queue(&rig, "held back", Vec::new());
+        let id = queue(&rig, "from my phone", vec!["pending://up-1/shot.png".into()]);
+        rig.core
+            .doc_host
+            .queue_command(
+                CHAT,
+                zeron_doc::SessionCommandPayload::Interrupt { everything: Some("stop-1".into()) },
+            )
+            .unwrap();
+        let rows = || rig.core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap();
+        wait_for(|| rows().iter().all(|row| row.held), "both to be held").await;
+        wait_for(|| status(&rig.core) == Some(SessionStatus::Idle), "the turn to stop").await;
+        let sent = if steer {
+            rig.core.doc_host.steer_queued_now(CHAT, &id).await
+        } else {
+            rig.core.doc_host.send_queued_now(CHAT, &id).await
+        };
+        assert!(sent.unwrap());
+        assert_eq!(rows().iter().filter(|row| row.held).count(), 1, "it's next, once whole");
+        assert!(read_for(&rig, "from my phone").is_none());
+        let client = zeron_rpc::memory_client(rig.core.rpc_service());
+        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+        let chunk = serde_json::json!({ "uploadId": "up-1", "seq": 0, "data": png });
+        client.call(zeron_rpc::methods::UPLOAD_CHUNK, chunk).await.unwrap();
+        let commit = serde_json::json!({ "uploadId": "up-1", "fileName": "shot.png" });
+        let landed = client.call(zeron_rpc::methods::UPLOAD_COMMIT, commit).await.unwrap();
+        wait_for(|| read_for(&rig, "from my phone").is_some(), "it to go").await;
+        assert_eq!(read_for(&rig, "from my phone").unwrap().1, [landed["path"].as_str().unwrap()]);
+        assert!(read_for(&rig, "held back").is_none());
+        assert_eq!(queued(&rig), 1);
+        rig.core.sessions.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn a_row_with_files_sent_now_or_drained_keeps_them() {
     let rig = rig();
     running(&rig).await;

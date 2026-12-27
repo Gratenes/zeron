@@ -1335,7 +1335,7 @@ impl ChatDocHandle {
         if self.queue_paused.load(Ordering::Acquire) {
             return false;
         }
-        let Ok(Some(head)) = self.doc.read_queue().map(|q| q.into_iter().next()) else {
+        let Ok(Some(head)) = self.doc.next_queued() else {
             return false;
         };
         head.delivery_gate.is_none()
@@ -2439,7 +2439,7 @@ impl DocHost {
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
-        let recovered_queue_pending = !initial_queue.is_empty();
+        let recovered_queue_pending = initial_queue.iter().any(|row| !row.held);
         let (queue_tx, _) = watch::channel(initial_queue);
 
         doc.set_keep_read_cache(false);
@@ -4531,6 +4531,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config,
+            held: false,
         };
         if self.hold_row_if_needed(chat_id, &item, &transfers)? {
             self.unarchive_on_send(chat_id);
@@ -4829,6 +4830,9 @@ impl DocHost {
             )? {
                 return Ok(FinishQueueEditOutcome::Missing);
             }
+            if action == FinishQueueEditAction::ReleaseUnchanged && item.held {
+                self.queue_as_next(&handle, id)?;
+            }
             handle.publish_queue();
             self.save_snapshot(&handle);
             match action {
@@ -4936,7 +4940,7 @@ impl DocHost {
             )));
         }
         let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
+        let drain = handle.drain_lock.lock().await;
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -4949,6 +4953,12 @@ impl DocHost {
             return Err(EngineError::Other(
                 "queued message is blocked for editing or review".into(),
             ));
+        }
+        if candidate.held && !self.missing_row_attachments(&candidate).is_empty() {
+            let queued = self.queue_as_next(&handle, id)?;
+            drop(drain);
+            self.drain_queue(&handle).await;
+            return Ok(queued);
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
@@ -4977,7 +4987,7 @@ impl DocHost {
             )));
         }
         let handle = self.open(chat_id)?;
-        let _drain = handle.drain_lock.lock().await;
+        let drain = handle.drain_lock.lock().await;
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -4986,7 +4996,8 @@ impl DocHost {
         else {
             return Ok(false);
         };
-        if !self.missing_row_attachments(&candidate).is_empty() {
+        let uploading = !self.missing_row_attachments(&candidate).is_empty();
+        if uploading && !candidate.held {
             return Err(EngineError::Other(
                 "this message's images are still uploading".into(),
             ));
@@ -4996,6 +5007,12 @@ impl DocHost {
                 "queued message is blocked for editing or review".into(),
             ));
         }
+        if uploading {
+            let queued = self.queue_as_next(&handle, id)?;
+            drop(drain);
+            self.drain_queue(&handle).await;
+            return Ok(queued);
+        }
         if self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
                 || candidate
@@ -5003,15 +5020,7 @@ impl DocHost {
                     .as_ref()
                     .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
         }) {
-            let Some(item) = handle.doc.take_queued(id)? else {
-                return Ok(false);
-            };
-            handle
-                .doc
-                .insert_queued(handle.steer_slot(&item.id)?, &item)?;
-            handle.queue_paused.store(false, Ordering::Release);
-            handle.publish_queue();
-            return Ok(true);
+            return self.queue_as_next(&handle, id);
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
@@ -5026,6 +5035,19 @@ impl DocHost {
             handle.publish_queue();
             return Err(err);
         }
+        Ok(true)
+    }
+
+    fn queue_as_next(&self, handle: &Arc<ChatDocHandle>, id: &str) -> Result<bool, EngineError> {
+        let Some(mut item) = handle.doc.take_queued(id)? else {
+            return Ok(false);
+        };
+        item.held = false;
+        handle
+            .doc
+            .insert_queued(handle.steer_slot(&item.id)?, &item)?;
+        handle.queue_paused.store(false, Ordering::Release);
+        handle.publish_queue();
         Ok(true)
     }
 
@@ -5045,7 +5067,7 @@ impl DocHost {
             return;
         }
         loop {
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
+            let Ok(Some(head)) = handle.doc.next_queued() else {
                 return;
             };
             match &head.delivery_gate {
@@ -6406,9 +6428,9 @@ impl DocHost {
         command_waiting
             || handle
                 .doc
-                .read_queue()
+                .next_queued()
                 .ok()
-                .and_then(|q| q.into_iter().next())
+                .flatten()
                 .is_some_and(|head| !self.missing_row_attachments(&head).is_empty())
     }
 
@@ -6749,6 +6771,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         };
         if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());

@@ -1,10 +1,12 @@
 use super::*;
 use crate::delegation::{self, Delegations, StopRecord, StoppedChat, Stopping};
+use crate::sessions::TurnMark;
 use zeron_proto::DoneStatus;
 
 const SAME_PRESS_MS: i64 = 700;
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const HELD: &str = "cancelled by the Stop sent after it";
+const TURN_OVER: &str = "that turn had already ended";
 const CARRY_ON: &str = "Continue where you left off.";
 
 type Outcome = (SessionCommandStatus, Option<String>);
@@ -14,6 +16,7 @@ pub(super) struct StopMark {
     command_id: String,
     issued_by: String,
     issued_at: i64,
+    everything: bool,
     restarts: bool,
     acted: bool,
     same_press: Vec<String>,
@@ -25,11 +28,16 @@ impl StopMark {
             command_id: entry.id.clone(),
             issued_by: entry.issued_by.clone(),
             issued_at: entry.issued_at,
+            everything: matches!(entry.payload, SessionCommandPayload::Interrupt { everything: Some(_) }),
             restarts,
             acted: false,
             same_press: Vec::new(),
         }
     }
+}
+
+fn from_an_agent(row: &QueuedMessage) -> bool {
+    zeron_proto::agent_messages::agent_message_sender(&row.text).is_some()
 }
 
 fn is_prompt(command: &SessionCommandEntry) -> bool {
@@ -127,6 +135,19 @@ pub(super) fn asked_turn_is_over(
     ended_after || newer.iter().any(|id| !own.contains(id))
 }
 
+fn pressed_at_reply(
+    messages: &[Arc<SessionMessageEntry>],
+    stop: &SessionCommandEntry,
+    turn: &TurnMark,
+) -> bool {
+    let shown = stop.based_on.as_ref().and_then(|b| b.turn_id.as_deref());
+    messages.iter().any(|m| {
+        Some(m.id.as_str()) == shown
+            && m.role == MessageRole::Assistant
+            && m.created_at >= turn.began_ms
+    })
+}
+
 impl DocHost {
     pub(super) async fn execute(
         &self,
@@ -146,8 +167,10 @@ impl DocHost {
         }
         let outcome = self.execute_command(sessions, handle, entry).await;
         if sessions.take_dropped(&handle.chat_id, &message_id) {
-            let _drain = handle.drain_lock.lock().await;
+            let drain = handle.drain_lock.lock().await;
             self.hold_prompt(sessions, handle, entry, &message_id);
+            drop(drain);
+            self.drain_queue(handle).await;
             return Ok((SessionCommandStatus::Applied, Some(HELD.into())));
         }
         if !sessions.turn_live(&handle.chat_id) && self.is_queued(handle, &message_id) {
@@ -155,6 +178,9 @@ impl DocHost {
             if self.held_back_by_stop(sessions, handle, entry) {
                 sessions.forget_cancelled(&handle.chat_id, &message_id);
                 handle.queue_paused.store(true, Ordering::Release);
+                if self.everything_stopped(sessions, handle) {
+                    self.keep_held(sessions, handle, |row| row.id == message_id);
+                }
             }
             drop(drain);
             self.drain_queue(handle).await;
@@ -209,6 +235,45 @@ impl DocHost {
         })
     }
 
+    fn everything_stopped(&self, sessions: &SessionsEngine, handle: &ChatDocHandle) -> bool {
+        lock(&handle.stopped_by).as_ref().is_some_and(|mark| mark.everything)
+            || sessions
+                .stop_store()
+                .is_some_and(|store| store.held_by_stop(&handle.chat_id))
+    }
+
+    fn keep_held(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &ChatDocHandle,
+        which: impl Fn(&QueuedMessage) -> bool,
+    ) {
+        if let Err(err) = handle.doc.set_queued_held(true, which) {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "queued messages not held after a Stop");
+        }
+        handle.publish_queue();
+        let queue = handle.doc.read_queue().unwrap_or_default();
+        for row in queue.iter().filter(|row| row.held) {
+            sessions.forget_cancelled(&handle.chat_id, &row.id);
+        }
+        if queue.iter().any(|row| row.held && from_an_agent(row))
+            && let Some(store) = sessions.stop_store()
+        {
+            store.note_messages(&handle.chat_id);
+            sessions.refresh_stopped(&handle.chat_id);
+        }
+    }
+
+    fn let_go_of_agent_messages(&self, handle: &ChatDocHandle) {
+        match handle.doc.set_queued_held(false, from_an_agent) {
+            Ok(true) => handle.publish_queue(),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(chat = %handle.chat_id, error = %err, "an agent's held messages stay held");
+            }
+        }
+    }
+
     fn hold_prompt(
         &self,
         sessions: &SessionsEngine,
@@ -233,8 +298,16 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         });
-        handle.queue_paused.store(true, Ordering::Release);
+        if self.everything_stopped(sessions, handle) {
+            let resumed = lock(&handle.stopped_by).as_ref().is_some_and(|mark| mark.restarts);
+            self.keep_held(sessions, handle, |row| {
+                row.id == message_id && !(resumed && from_an_agent(row))
+            });
+        } else {
+            handle.queue_paused.store(true, Ordering::Release);
+        }
         handle.publish_queue();
         tracing::info!(chat = %handle.chat_id, "prompt sent before a Stop that has acted: held in the queue");
     }
@@ -275,7 +348,7 @@ impl DocHost {
         let steered = lock(&handle.steered_rows);
         queue
             .into_iter()
-            .filter(|row| row.delivery_gate.is_none())
+            .filter(|row| row.delivery_gate.is_none() && !row.held)
             .filter(|row| sent.contains_key(&row.id) || steered.contains(&row.id))
             .map(|row| row.id)
             .collect()
@@ -324,11 +397,13 @@ impl DocHost {
         }
         let turn = sessions.turn_mark(chat_id);
         let current = delegation::current_turn(self, chat_id);
-        if pressed_in.is_some() && turn.is_some() && turn != pressed_in && current != asked {
-            return Ok((
-                SessionCommandStatus::Superseded,
-                Some("that turn had already ended".into()),
-            ));
+        let newer = turn.as_ref().is_some_and(|turn| {
+            !pressed_at_reply(&handle.doc.read_entries_shared().unwrap_or_default(), entry, turn)
+                && (sessions.began_since(chat_id, turn, entry.issued_at)
+                    || (pressed_in.as_ref().is_some_and(|pressed| pressed != turn) && current != asked))
+        });
+        if newer {
+            return Ok((SessionCommandStatus::Superseded, Some(TURN_OVER.into())));
         }
         let live = turn.is_some() || sessions.turn_live(chat_id);
         let restarts = live || pressed_in.is_some();
@@ -351,7 +426,7 @@ impl DocHost {
         if restarting {
             sessions.expect_restart(chat_id);
         }
-        let mut stopped = match sessions.stop_run(chat_id).await {
+        let mut stopped = match sessions.stop_run(chat_id, turn.as_ref()).await {
             Ok(stopped) => stopped,
             Err(err) => {
                 handle.queue_paused.store(false, Ordering::Release);
@@ -359,6 +434,17 @@ impl DocHost {
                 return Err(err);
             }
         };
+        if stopped.overtaken {
+            handle.queue_paused.store(false, Ordering::Release);
+            sessions.restarted(chat_id);
+            if let Some(store) = sessions.stop_store() {
+                store.reopen_turn(chat_id, &delegation::current_turn(self, chat_id));
+            }
+            self.note_same_presses(handle, entry);
+            drop(drain);
+            self.drain_queue(handle).await;
+            return Ok((SessionCommandStatus::Superseded, Some(TURN_OVER.into())));
+        }
         let rows = self.just_sent_rows(handle);
         if !stopped.ran {
             handle.queue_paused.store(false, Ordering::Release);
@@ -469,6 +555,7 @@ impl DocHost {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         };
         self.hold_unrun(sessions, handle, row);
         if let Some(request) = steer.request {
@@ -546,8 +633,11 @@ impl DocHost {
         sessions.cancel_sent_messages(chat_id, pending.clone());
         let live = sessions.turn_live(chat_id);
         let background = sessions.holds_background_work(chat_id);
-        let rows = self.just_sent_rows(handle);
-        let holds = !pending.is_empty() || !rows.is_empty() || sessions.has_unrun_steers(chat_id);
+        let from_agents = handle.doc.read_queue()?.iter().any(from_an_agent);
+        let holds = !pending.is_empty()
+            || !self.just_sent_rows(handle).is_empty()
+            || from_agents
+            || sessions.has_unrun_steers(chat_id);
         store.stop_everything(chat_id, stop_id, &entry.id, Stopping {
             turn: turn(),
             own_turn: live || sessions.awaits_background(chat_id),
@@ -567,7 +657,7 @@ impl DocHost {
             sessions.release_waits(chat_id);
         }
         if live || background {
-            let mut stopped = sessions.stop_run(chat_id).await?;
+            let mut stopped = sessions.stop_run(chat_id, None).await?;
             for steer in stopped.take_sent_before() {
                 self.hold_steer(sessions, handle, steer);
             }
@@ -591,10 +681,10 @@ impl DocHost {
             handle.queue_paused.store(true, Ordering::Release);
         }
         self.stop_side_chats(sessions, &store, chat_id, stop_id, &entry.id, None);
+        self.keep_held(sessions, handle, |_| true);
         if !holds && !recorded(&store) {
             store.drop_stops(chat_id, &[stop_id.to_owned()]);
         }
-        handle.publish_queue();
         sessions.refresh_stopped(chat_id);
         Ok((SessionCommandStatus::Applied, None))
     }
@@ -620,6 +710,11 @@ impl DocHost {
             store.note_resumed(chat_id, id);
         }
         if stops.is_empty() {
+            if !store.held_by_stop(chat_id) {
+                self.let_go_of_agent_messages(handle);
+                drop(drain);
+                self.drain_queue(handle).await;
+            }
             return Ok((SessionCommandStatus::Applied, Some("nothing to resume".into())));
         }
         let ids: Vec<String> = stops.iter().map(|stop| stop.stop_id.clone()).collect();
@@ -652,8 +747,12 @@ impl DocHost {
         store.drop_stops(chat_id, &ids);
         sessions.refresh_delegated(chat_id);
         sessions.refresh_stopped(chat_id);
+        let released = held || !store.held_by_stop(chat_id);
+        if released {
+            self.let_go_of_agent_messages(handle);
+        }
         drop(drain);
-        if held {
+        if released {
             self.drain_queue(handle).await;
         }
         Ok((SessionCommandStatus::Applied, None))
