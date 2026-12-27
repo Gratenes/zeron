@@ -159,6 +159,7 @@ struct RowWith {
     known_project: bool,
     agent_icon: Option<String>,
     turn: Option<String>,
+    stopped: Option<zeron_proto::SessionStopped>,
 }
 
 fn finished_turn(session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) -> (Option<String>, bool) {
@@ -537,6 +538,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: None,
+        stopped: session.and_then(|s| s.stopped.clone()),
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -569,6 +571,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         ("model", opt(c["config"]["model"].as_str())),
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ("stopped", with.stopped.as_ref().map_or(Value::Nil, stopped_value)),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks: seen_marks(c), with, value });
 }
@@ -606,6 +609,7 @@ fn top_row(
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
+        stopped: session.and_then(|s| s.stopped.clone()),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -634,6 +638,7 @@ fn top_row(
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
         ("waiting", with.waiting.as_deref().map_or(Value::Nil, waiting_value)),
         ("waiting_since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ("stopped", with.stopped.as_ref().map_or(Value::Nil, stopped_value)),
         ("working_since", with.working_since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("sleep_until", with.sleep.filter(|s| s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("woke", with.sleep.filter(|s| !s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
@@ -1571,6 +1576,7 @@ struct Live {
     blocked: bool,
     outcome: Option<String>,
     last_completed_turn: Option<String>,
+    stopped: Option<zeron_proto::SessionStopped>,
 }
 
 #[cfg(test)]
@@ -1587,6 +1593,7 @@ fn live_of(s: &Session, at: chrono::DateTime<chrono::Utc>) -> Live {
         blocked: s.blocked_on_wait,
         outcome: s.last_turn_outcome.as_ref().and_then(|o| serde_json::to_string(o).ok()),
         last_completed_turn: s.last_completed_turn.clone(),
+        stopped: s.stopped.clone(),
     }
 }
 
@@ -1693,6 +1700,16 @@ fn waiting_value(on: &[zeron_proto::WaitingOn]) -> Value {
             ("since", w.started_at.map_or(Value::Nil, |at| Value::from(at.timestamp() as f64))),
         ])
     }).collect())
+}
+
+fn stopped_value(stopped: &zeron_proto::SessionStopped) -> Value {
+    let ids = |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
+    Value::record([
+        ("since", Value::from(stopped.since.timestamp() as f64)),
+        ("own_turn", Value::from(stopped.own_turn)),
+        ("chats", ids(&stopped.chats)),
+        ("stop_ids", ids(&stopped.stop_ids)),
+    ])
 }
 
 fn places_of_json(value: &Json) -> Places {
@@ -2320,6 +2337,63 @@ mod tests {
     }
 
     #[test]
+    fn what_stop_everything_stopped_is_on_a_chat_s_row_until_it_is_resumed() {
+        let now = now_seconds();
+        let s = with_children("2099-01-01T00:00:00Z");
+        s.heard.set(true);
+        let live = |of_p: Option<Json>, of_a: Option<Json>| {
+            let row = |id: &str, stopped: Option<Json>| {
+                let mut row = json!({ "chatId": id, "deviceId": "d", "status": "idle", "updatedAt": iso(now) });
+                if let Some(stopped) = stopped {
+                    row["stopped"] = stopped;
+                }
+                row
+            };
+            json!([row("p", of_p), row("a", of_a)])
+        };
+        let ids = |v: &zgx_script::Value, key: &str| -> Vec<String> { v.field(key).unwrap().list().iter().map(crate::auth::text).collect() };
+        let nothing = |row: &zgx_script::Value| matches!(row.field("stopped"), None | Some(zgx_script::Value::Nil));
+        let side = |v: &zgx_script::Value| {
+            v.field("children").unwrap().field("p").unwrap().list().iter().find(|c| c.field("id").map(crate::auth::text).as_deref() == Some("a")).cloned().unwrap()
+        };
+        s.set_live(live(None, None));
+        s.publish();
+        assert!(nothing(chat(&s.value(), "p")));
+        assert!(nothing(&side(&s.value())));
+
+        let before = s.published.get();
+        let stop = |chats: Json| json!({ "since": iso(now - 60), "stopIds": ["s1"], "ownTurn": true, "chats": chats });
+        s.heard(Slot::Live, live(Some(stop(json!(["a", "b"]))), None));
+        assert_eq!(s.published.get(), before + 1, "a stop is shown at once");
+        let v = s.value();
+        let stopped = chat(&v, "p").field("stopped").unwrap();
+        assert_eq!(stopped.field("since").and_then(|n| n.as_f64()), Some((now - 60) as f64));
+        assert!(stopped.field("own_turn").is_some_and(zgx_script::Value::truthy));
+        assert_eq!(ids(stopped, "chats"), ["a", "b"]);
+        assert_eq!(ids(stopped, "stop_ids"), ["s1"]);
+        assert!(nothing(&side(&v)));
+
+        s.heard(Slot::Live, live(Some(stop(json!(["a", "b"]))), None));
+        assert_eq!(s.published.get(), before + 1, "the same stop again shows nothing new");
+        s.heard(Slot::Live, live(Some(stop(json!(["b"]))), None));
+        assert_eq!(s.published.get(), before + 2);
+        assert_eq!(ids(chat(&s.value(), "p").field("stopped").unwrap(), "chats"), ["b"]);
+
+        s.heard(Slot::Live, live(None, Some(json!({ "since": iso(now - 60) }))));
+        assert_eq!(s.published.get(), before + 3);
+        let v = s.value();
+        assert!(nothing(chat(&v, "p")));
+        let on_side = side(&v);
+        let stopped = on_side.field("stopped").unwrap();
+        assert!(!stopped.field("own_turn").is_some_and(zgx_script::Value::truthy));
+        assert!(ids(stopped, "chats").is_empty());
+
+        s.heard(Slot::Live, live(None, None));
+        assert_eq!(s.published.get(), before + 4);
+        assert!(nothing(&side(&s.value())));
+    }
+
+    #[test]
     fn an_update_that_changes_nothing_publishes_nothing() {
         let s = with_children("2099-01-01T00:00:00Z");
         let _ = s.value();
@@ -2605,6 +2679,9 @@ mod bench {
                             "lastTurnOutcome": (["completed", "interrupted"][rng.next(2) as usize]), "lastCompletedTurn": format!("t{}", rng.next(3)) });
                         if rng.next(4) == 0 {
                             row["waiting"] = json!({ "since": iso(now - 5), "on": [{ "id": "b1", "kind": "process", "label": "cargo test" }] });
+                        }
+                        if rng.next(5) == 0 {
+                            row["stopped"] = json!({ "since": iso(now - 5), "ownTurn": rng.next(2) == 0, "chats": [id(rng.next(48))] });
                         }
                         if rng.next(400) == 0 {
                             row.as_object_mut().unwrap().remove("chatId");

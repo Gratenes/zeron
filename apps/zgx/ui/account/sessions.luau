@@ -19,6 +19,7 @@ export type Chat = {
 	working_side_chats: number?,
 	waiting: { WaitingOn }?,
 	waiting_since: number?,
+	stopped: Stopped?,
 	working_since: number?,
 	sleep_until: number?,
 	woke: number?,
@@ -26,6 +27,7 @@ export type Chat = {
 	turn_fresh: boolean?,
 }
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
+export type Stopped = { since: number, own_turn: boolean, chats: { string }, stop_ids: { string } }
 export type Child = {
 	id: string,
 	parent: string,
@@ -40,6 +42,7 @@ export type Child = {
 	harness_name: string?,
 	model: string?,
 	since: number?,
+	stopped: Stopped?,
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
