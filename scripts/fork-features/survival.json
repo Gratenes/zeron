@@ -31,6 +31,7 @@
  "send-run-signin": 0.77,
  "sidebar-unreachable": 0.89,
  "stall-watchdog": 0.97,
+ "stop-this-chat": 0.97,
  "taskbar-badge": 0.94,
  "taskbar-badge-linux": 0.97,
  "terminal-gui-bridge": 0.97,

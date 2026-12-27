@@ -678,3 +678,21 @@ markers = [
   ["crates/engine/src/endpoint_models.rs", 'fn active_claude_endpoint'],
 ]
 rust = [["zeron-engine", "endpoint_models_join_the_builtins_with_claude_effort_levels"], ["zeron-engine", "a_failing_endpoint_leaves_the_builtin_catalog"], ["zeron-engine", "the_list_is_fetched_with_the_key_paged_and_cached"]]
+
+[[feature]]
+id = "stop-this-chat"
+title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again). StopEverything also stops every running chat below it and holds what was not run; ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1)"
+owner = "Zeron Management (8a6897a4)"
+branch = "stop-this-chat"
+commits = ["c294d78b1"]
+markers = [
+  ["crates/rpc/src/lib.rs", '"StopEverything"'],
+  ["crates/rpc/src/lib.rs", '"ResumeEverything"'],
+  ["crates/engine/src/rpc.rs", 'methods::STOP_EVERYTHING =>'],
+  ["crates/engine/src/doc_host.rs", 'self\.stop_this_chat\('],
+  ["crates/engine/src/doc_host.rs", 'self\.stop_everything_here\('],
+  ["crates/engine/src/doc_host.rs", 'self\.resume_everything_here\('],
+  ["crates/client/src/session/mod.rs", 'pub fn stop_everything'],
+  ["crates/mobile/src/client_ffi/session.rs", 'pub fn stop_everything'],
+]
+rust = [["zeron-engine", "stop_everything"], ["zeron-engine", "stopping_this_chat"], ["zeron-engine", "just_before_a_stop"], ["zeron-engine", "everything_stays_stopped"], ["zeron-doc", "stop_and_resume_commands_keep_their_wire_shape"]]
