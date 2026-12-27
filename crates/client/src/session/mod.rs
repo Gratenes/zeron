@@ -1497,7 +1497,30 @@ impl SessionHandle {
         let client = self.core.client()?;
         self.core.queue_command(
             &client.config.device_id,
-            SessionCommandPayload::Interrupt {},
+            SessionCommandPayload::Interrupt { everything: None },
+        )?;
+        client.after_command(&self.core, false);
+        Ok(())
+    }
+
+    pub fn stop_everything(&self) -> Result<String> {
+        let client = self.core.client()?;
+        let stop_id = crate::new_id();
+        self.core.queue_command(
+            &client.config.device_id,
+            SessionCommandPayload::Interrupt {
+                everything: Some(stop_id.clone()),
+            },
+        )?;
+        client.after_command(&self.core, false);
+        Ok(stop_id)
+    }
+
+    pub fn resume_everything(&self) -> Result<()> {
+        let client = self.core.client()?;
+        self.core.queue_command(
+            &client.config.device_id,
+            SessionCommandPayload::ResumeStopped { stop_id: None },
         )?;
         client.after_command(&self.core, false);
         Ok(())

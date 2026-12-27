@@ -533,6 +533,14 @@ impl SessionHandle {
         Ok(self.inner.interrupt()?)
     }
 
+    pub fn stop_everything(&self) -> CoreResult<String> {
+        Ok(self.inner.stop_everything()?)
+    }
+
+    pub fn resume_everything(&self) -> CoreResult<()> {
+        Ok(self.inner.resume_everything()?)
+    }
+
     pub fn respond_input(
         &self,
         request_id: String,

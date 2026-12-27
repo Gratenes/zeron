@@ -548,6 +548,22 @@ pub struct Session {
     pub waiting: Option<SessionWaiting>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked_on_wait: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_steers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<SessionStopped>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStopped {
+    pub since: DateTime<Utc>,
+    #[serde(default)]
+    pub stop_ids: Vec<String>,
+    #[serde(default)]
+    pub own_turn: bool,
+    #[serde(default)]
+    pub chats: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

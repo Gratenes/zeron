@@ -59,6 +59,8 @@ pub enum CohortDisposition {
 pub struct DelegationBaseline {
     pub last_completed_turn: Option<String>,
     pub last_outcome_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
