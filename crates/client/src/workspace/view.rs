@@ -79,6 +79,7 @@ pub struct SessionRow {
     pub sleep_until_ms: Option<i64>,
     pub woke_at_ms: Option<i64>,
     pub waits_on_process: bool,
+    pub stopped: Option<zeron_proto::SessionStopped>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -379,6 +380,12 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.waiting_on.hash(&mut h);
     row.waiting_since_ms.hash(&mut h);
     row.child_asks.hash(&mut h);
+    if let Some(stopped) = &row.stopped {
+        stopped.since.timestamp_millis().hash(&mut h);
+        stopped.stop_ids.hash(&mut h);
+        stopped.own_turn.hash(&mut h);
+        stopped.chats.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -524,6 +531,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         sleep_until_ms,
         woke_at_ms,
         waits_on_process,
+        stopped: session.and_then(|s| s.stopped.clone()),
     };
     row.revision = hash_row(&row);
     if let Some(previous) = cx.previous.and_then(|p| p.sessions.get(&chat.id))
@@ -1056,5 +1064,18 @@ mod tests {
         let row = snapshot.session("parent").unwrap();
         assert_eq!(row.indicator, ChatIndicator::Waiting);
         assert!(row.waiting_on.is_empty() && row.waiting_since_ms.is_some());
+        assert_eq!(row.stopped, None);
+        let running = row.revision;
+        let stopped = zeron_proto::SessionStopped {
+            since: now,
+            stop_ids: vec!["stop-1".into()],
+            own_turn: true,
+            chats: vec!["work".into()],
+        };
+        state.sessions[0].stopped = Some(stopped.clone());
+        let snapshot = derive(&state);
+        let row = snapshot.session("parent").unwrap();
+        assert_eq!(row.stopped, Some(stopped));
+        assert_ne!(row.revision, running, "a list that compares revisions sees it");
     }
 }

@@ -147,6 +147,7 @@ pub struct QueueItem {
     pub edited_at_ms: Option<i64>,
     pub gate: Option<QueueGate>,
     pub action_pending: bool,
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
