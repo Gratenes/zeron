@@ -333,7 +333,7 @@ fun CompanionsContent(
                     val chat = a.chatId
                     when {
                         ask && chat != null -> asks[chat]?.let { AskCard(it, i, segments.size, Modifier.animateItem()) { openAgent(a) } }
-                        chat != null -> DelegatedRow(a, asks[chat]?.input, i, segments.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(a) }
+                        chat != null -> DelegatedRow(a, asks[chat]?.input, i, segments.size, now, Modifier.animateItem(), onStop = { model.stopEverything(chat) }) { openAgent(a) }
                         else -> AgentRow(a, i, segments.size, now, Modifier.animateItem()) { onOpen -> if (onOpen) openAgent(a) }
                     }
                 }

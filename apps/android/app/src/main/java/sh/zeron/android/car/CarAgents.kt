@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import sh.zeron.android.core.AppModel
 import uniffi.zeron_core.BusyPolicy
 import uniffi.zeron_core.ChatConfig
+import uniffi.zeron_core.ChatIndicator
 import uniffi.zeron_core.DeviceView
 import uniffi.zeron_core.InputRequest
 import uniffi.zeron_core.NewSession
@@ -296,7 +297,9 @@ class CarAgents(app: Application, private val model: AppModel) {
     }
 
     fun interrupt(chatId: String) {
-        runCatching { handle(chatId)?.interrupt() }.onFailure { Log.w(TAG, "interrupt failed", it) }
+        val waiting = model.row(chatId)?.hostIndicator == ChatIndicator.WAITING
+        runCatching { handle(chatId)?.run { if (waiting) stopEverything() else interrupt() } }
+            .onFailure { Log.w(TAG, "interrupt failed", it) }
     }
 
     fun markSeen(chatId: String) = model.markSeen(chatId)

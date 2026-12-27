@@ -922,17 +922,17 @@ class AppModel(private val app: Application) {
     fun sideChats(chatId: String): List<SessionRow> =
         sh.zeron.android.ui.sideChatsOf(_client.value?.childSessions(chatId).orEmpty())
 
-    fun interruptChat(chatId: String) {
+    fun stopEverything(chatId: String) {
         val client = _client.value ?: return
         try {
             val handle = client.session(chatId) ?: client.openSession(chatId)
             try {
-                handle.interrupt()
+                handle.stopEverything()
             } finally {
                 handle.close()
             }
         } catch (e: Exception) {
-            Log.w("Zeron", "interrupt failed", e)
+            Log.w("Zeron", "stop everything failed", e)
             toast("Couldn't stop it")
         }
     }
