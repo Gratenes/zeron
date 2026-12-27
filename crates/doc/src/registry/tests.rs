@@ -303,6 +303,7 @@ fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
         waiting: None,
         blocked_on_wait: false,
         pending_steers: Vec::new(),
+        stopped: None,
     }
 }
 

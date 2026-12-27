@@ -147,6 +147,7 @@ impl Drop for VoiceCall {
 struct TurnState {
     generation: u64,
     active: bool,
+    began_ms: i64,
     stop_requested_gen: Option<u64>,
     redeliver_on_stop_gen: Option<u64>,
 }
@@ -156,15 +157,21 @@ impl TurnState {
         Self {
             generation: if idle { 0 } else { 1 },
             active: !idle,
+            began_ms: now_ms(),
             stop_requested_gen: None,
             redeliver_on_stop_gen: None,
         }
     }
 
+    fn advance(&mut self) {
+        self.generation += 1;
+        self.active = true;
+        self.began_ms = now_ms();
+    }
+
     fn assign_steer_generation(&mut self, preserve_post_stop: bool) -> u64 {
         if !self.active {
-            self.generation += 1;
-            self.active = true;
+            self.advance();
             self.generation
         } else if preserve_post_stop && self.stop_requested_gen == Some(self.generation) {
             self.generation + 1
@@ -178,16 +185,14 @@ impl TurnState {
             if !in_flight {
                 return None;
             }
-            self.generation += 1;
-            self.active = true;
+            self.advance();
         }
         Some(self.generation)
     }
 
     fn begin_turn(&mut self) -> u64 {
         if !self.active {
-            self.generation += 1;
-            self.active = true;
+            self.advance();
         }
         self.generation
     }
@@ -221,6 +226,7 @@ struct RunHandle {
     open_tools: Arc<std::sync::atomic::AtomicUsize>,
     turn_state: Arc<Mutex<TurnState>>,
     redeliver: Arc<Mutex<Vec<RoutedSteer>>>,
+    collected: Arc<std::sync::atomic::AtomicBool>,
     started: Arc<std::sync::atomic::AtomicBool>,
     cancel: watch::Sender<bool>,
     engine_tx: mpsc::UnboundedSender<AgentEvent>,
@@ -381,8 +387,49 @@ struct RoutedSteer {
     message_id: String,
     fork_history: bool,
     after_stop: bool,
+    starts_turn: bool,
     request: Option<Box<RunRequest>>,
     turn_gen: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TurnMark {
+    run_id: Option<String>,
+    generation: u64,
+    pub(crate) began_ms: i64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct StoppedRun {
+    pub(crate) ran: bool,
+    harness_id: Option<HarnessId>,
+    unrun: Vec<RoutedSteer>,
+}
+
+pub(crate) struct UnrunSteer {
+    pub(crate) message_id: String,
+    pub(crate) prompt: String,
+    pub(crate) request: Option<RunRequest>,
+}
+
+impl StoppedRun {
+    pub(crate) fn has_unrun(&self) -> bool {
+        !self.unrun.is_empty()
+    }
+
+    pub(crate) fn take_sent_before(&mut self) -> Vec<UnrunSteer> {
+        let (after, before): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.unrun).into_iter().partition(|s| s.after_stop);
+        self.unrun = after;
+        before
+            .into_iter()
+            .map(|s| UnrunSteer {
+                message_id: s.message_id,
+                prompt: s.prompt,
+                request: s.request.map(|request| *request),
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -401,6 +448,7 @@ struct Inner {
     revivals: Mutex<HashMap<String, Revival>>,
     revivals_starting: Mutex<std::collections::HashSet<String>>,
     cancelled_sends: Mutex<HashMap<String, std::collections::HashSet<String>>>,
+    dropped_sends: Mutex<std::collections::HashSet<(String, String)>>,
     user_stops: Mutex<HashMap<String, u64>>,
     ipc_port: std::sync::atomic::AtomicU16,
     ipc_ready: tokio::sync::Notify,
@@ -668,6 +716,7 @@ impl SessionsEngine {
                 revivals: Mutex::new(HashMap::new()),
                 revivals_starting: Mutex::new(std::collections::HashSet::new()),
                 cancelled_sends: Mutex::new(HashMap::new()),
+                dropped_sends: Mutex::default(),
                 user_stops: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 ipc_expected: std::sync::atomic::AtomicBool::new(
@@ -741,30 +790,35 @@ impl SessionsEngine {
         self.inner.refresh_delegated(chat_id);
     }
 
-    pub(crate) fn stop_delegated(&self, chat_id: &str) -> Vec<String> {
-        let Some(delegations) = self.inner.delegations.get() else {
-            return Vec::new();
-        };
-        let turn = self
-            .turn_in_flight(chat_id)
-            .then(|| self.inner.doc_host())
-            .flatten()
-            .map(|host| crate::delegation::current_turn(&host, chat_id));
-        let held = delegations.waiting_on(chat_id).is_some();
-        let stopped = delegations.stop_parent(chat_id, turn.as_deref());
-        if held {
-            lock(&self.inner.held_ends).remove(chat_id);
-            if turn.is_none() && !self.turn_in_flight(chat_id) {
-                self.inner.set_status_with_completion(
-                    chat_id,
-                    SessionStatus::Idle,
-                    false,
-                    None,
-                    Some(DoneStatus::Interrupted),
-                );
+    pub(crate) fn refresh_stopped(&self, chat_id: &str) {
+        self.inner.refresh_stopped(chat_id);
+    }
+
+    pub(crate) fn show_row(&self, chat_id: &str) {
+        let shown = || lock(&self.inner.statuses).contains_key(chat_id);
+        if !shown() {
+            self.inner.load_row(chat_id);
+            if shown() {
+                self.set_status(chat_id, SessionStatus::Idle, false);
             }
         }
-        stopped.into_iter().map(|task| task.child_chat_id).collect()
+    }
+
+    pub(crate) fn drop_held_end(&self, chat_id: &str) {
+        lock(&self.inner.held_ends).remove(chat_id);
+    }
+
+    pub(crate) fn release_waits(&self, chat_id: &str) {
+        self.drop_held_end(chat_id);
+        if !self.turn_in_flight(chat_id) {
+            self.inner.set_status_with_completion(
+                chat_id,
+                SessionStatus::Idle,
+                false,
+                None,
+                Some(DoneStatus::Interrupted),
+            );
+        }
     }
 
     pub(crate) fn voice_manager(&self) -> crate::voice::VoiceManager {
@@ -1040,6 +1094,43 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.turn.background_live())
+    }
+
+    pub(crate) fn stop_store(&self) -> Option<crate::delegation::Delegations> {
+        self.inner.delegations.get().cloned()
+    }
+
+    pub(crate) fn has_unrun_steers(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runs).get(chat_id).is_some_and(|h| {
+            !lock(&h.redeliver).is_empty()
+                || lock(&h.routed_steers).entries.iter().any(|s| !s.starts_turn)
+        })
+    }
+
+    pub(crate) fn turn_live(&self, chat_id: &str) -> bool {
+        self.turn_in_flight(chat_id)
+            || lock(&self.inner.runs)
+                .get(chat_id)
+                .is_some_and(|h| lock(&h.turn_state).active)
+    }
+
+    pub(crate) fn turn_mark(&self, chat_id: &str) -> Option<TurnMark> {
+        let started = self.turn_started_ms(chat_id);
+        let run = lock(&self.inner.runs).get(chat_id).map(|h| {
+            let st = lock(&h.turn_state);
+            (h.run_id.clone(), st.generation, st.began_ms, st.active)
+        });
+        match (run, started) {
+            (Some((run_id, generation, began_ms, active)), started) if active || started.is_some() => {
+                Some(TurnMark { run_id: Some(run_id), generation, began_ms })
+            }
+            (None, Some(began_ms)) => Some(TurnMark { run_id: None, generation: 0, began_ms }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn awaits_background(&self, chat_id: &str) -> bool {
+        lock(&self.inner.runtime_waits).contains_key(chat_id)
     }
 
     pub fn await_background(
@@ -1503,6 +1594,11 @@ impl SessionsEngine {
         zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
         if let Some(id) = &message_id
+            && self.inner.send_cancelled(chat_id, id)
+        {
+            return Ok(String::new());
+        }
+        if let Some(id) = &message_id
             && self.inner.reviving(chat_id, id)
             && lock(&self.inner.runs).contains_key(chat_id)
         {
@@ -1588,6 +1684,7 @@ impl SessionsEngine {
             // run is expected to show life soon after a message.
             let was_active = self.turn_in_flight(chat_id);
             let mut bootstrap = None;
+            let mut began = None;
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
@@ -1639,11 +1736,13 @@ impl SessionsEngine {
                     match self.inner.registry.while_update_clear(harness_id, || {
                         let mut st = lock(&turn_state);
                         let mut pending = lock(&ledger);
-                        if pending.closed {
+                        if pending.closed || self.inner.send_is_cancelled(chat_id, &user_id) {
                             return Ok(false);
                         }
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
                         let scoped = turn.generation_scoped_stop();
+                        let starts_turn = !st.active;
+                        began = Some(Utc::now());
                         let turn_gen = st.assign_steer_generation(scoped);
                         if scoped {
                             turn.record_steer_gen(&user_id, turn_gen);
@@ -1653,6 +1752,7 @@ impl SessionsEngine {
                             message_id: user_id.clone(),
                             fork_history: bootstrap.is_some(),
                             after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
+                            starts_turn,
                             request: Some(Box::new(request.clone())),
                             turn_gen,
                         });
@@ -1672,6 +1772,7 @@ impl SessionsEngine {
             };
             self.inner.note_pending_steers(chat_id);
             if accepted {
+                self.inner.note_new_turn(chat_id, &user_id, began.filter(|_| !was_active));
                 if reconfigure {
                     if let Some(h) = lock(&self.inner.runs)
                         .get_mut(chat_id)
@@ -1686,7 +1787,7 @@ impl SessionsEngine {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    self.set_status(chat_id, SessionStatus::Working, false);
+                    self.show_working(chat_id, &turn_state, &ledger);
                     self.inner.note_message(chat_id, &request.prompt);
                     if !was_active && !idle {
                         self.watch_turn_start(
@@ -1718,15 +1819,12 @@ impl SessionsEngine {
                     "restarting live harness to apply changed run configuration"
                 );
             }
-            self.terminate(chat_id).await?;
+            self.terminate_run(chat_id, &run_id).await?;
         }
 
         if let Some(id) = &message_id
-            && lock(&self.inner.cancelled_sends)
-                .get_mut(chat_id)
-                .is_some_and(|ids| ids.remove(id))
+            && self.inner.send_cancelled(chat_id, id)
         {
-            tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "dispatch: fresh run");
@@ -1860,21 +1958,26 @@ impl SessionsEngine {
             turn: turn.clone(),
         };
 
-        let superseded = revival.is_some()
-            && handle
+        let superseded = revival.is_some() && {
+            let queue = handle.doc().read_queue().unwrap_or_default();
+            handle
                 .doc()
                 .read_entries()
                 .unwrap_or_default()
                 .iter()
                 .rev()
-                .find(|entry| entry.role == MessageRole::User)
-                .is_some_and(|entry| entry.id != user_id);
+                .find(|entry| {
+                    entry.role == MessageRole::User && !queue.iter().any(|row| row.id == entry.id)
+                })
+                .is_some_and(|entry| entry.id != user_id)
+        };
         // Under the run lock, where a Stop looks for the run to stop and a
         // message sent meanwhile registers its own: a retry the user stopped
         // (or the shutdown overtook) while no run was live, and a revival a
         // newer message has taken the chat from, end here instead of starting.
-        let (raced, stops, watch_fresh) = {
+        let (raced, stops, watch_fresh, began) = {
             let mut runs = lock(&self.inner.runs);
+            let began = Utc::now();
             let stops = self.inner.user_stop_count(chat_id);
             let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
             let stopped = stops_seen.is_some_and(|seen| seen != stops);
@@ -1908,6 +2011,10 @@ impl SessionsEngine {
             // second run entered here would replace that one in the table, leaving
             // two agents on one chat and one of them unreachable. This message
             // goes to the run that is there.
+            if !idle && self.inner.send_cancelled(chat_id, &user_id) {
+                drop(runs);
+                return Ok(String::new());
+            }
             let raced = !idle
                 && runs
                     .get(chat_id)
@@ -1937,6 +2044,7 @@ impl SessionsEngine {
                         open_tools: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                         turn_state: turn_state.clone(),
                         redeliver: Arc::new(Mutex::new(Vec::new())),
+                        collected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                         turn: turn.clone(),
                         started: started.clone(),
                         cancel: cancel_tx,
@@ -1961,7 +2069,7 @@ impl SessionsEngine {
                 );
             }
             drop(runs);
-            (raced, stops, watch_fresh)
+            (raced, stops, watch_fresh, began)
         };
         if raced {
             tracing::info!(chat = %chat_id, "a run started meanwhile; sending this message to it");
@@ -1991,6 +2099,9 @@ impl SessionsEngine {
             resumed = request.resume.is_some(),
             "run started"
         );
+        if !idle {
+            self.inner.note_new_turn(chat_id, &user_id, Some(began));
+        }
         self.set_status(
             chat_id,
             if idle {
@@ -2325,14 +2436,17 @@ impl SessionsEngine {
             return Ok(SteerOutcome::NotSteerable);
         };
         let handle = self.doc_handle(chat_id)?;
+        let mut began = None;
         match self.inner.registry.while_update_clear(harness_id, || {
             let mut st = lock(&turn_state);
             let mut pending = lock(&ledger);
-            if pending.closed {
+            if pending.closed || self.inner.send_is_cancelled(chat_id, &user_id) {
                 return Ok(false);
             }
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
             let scoped = turn.generation_scoped_stop();
+            let starts_turn = !st.active;
+            began = starts_turn.then(Utc::now);
             let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
                 turn.record_steer_gen(&user_id, turn_gen);
@@ -2342,6 +2456,7 @@ impl SessionsEngine {
                 message_id: user_id.clone(),
                 fork_history: bootstrap.is_some(),
                 after_stop: retiring.load(std::sync::atomic::Ordering::Acquire),
+                starts_turn,
                 request: sent_with,
                 turn_gen,
             });
@@ -2353,6 +2468,7 @@ impl SessionsEngine {
             Some(Ok(false)) => return Ok(SteerOutcome::NotSteerable),
             Some(Ok(true)) => {}
         }
+        self.inner.note_new_turn(chat_id, &user_id, began);
         if let Some(request) = self.last_request(chat_id) {
             self.note_turn_start(chat_id, &request.cwd);
         }
@@ -2360,7 +2476,7 @@ impl SessionsEngine {
             if bootstrap.is_some() {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
-            self.set_status(chat_id, SessionStatus::Working, false);
+            self.show_working(chat_id, &turn_state, &ledger);
             self.inner.note_pending_steers(chat_id);
             self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
@@ -2495,6 +2611,142 @@ impl SessionsEngine {
             .extend(message_ids);
     }
 
+    pub(crate) fn forget_cancelled(&self, chat_id: &str, message_id: &str) {
+        if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
+            ids.remove(message_id);
+        }
+    }
+
+    pub(crate) fn take_dropped(&self, chat_id: &str, message_id: &str) -> bool {
+        lock(&self.inner.dropped_sends).remove(&(chat_id.to_owned(), message_id.to_owned()))
+    }
+
+    pub(crate) async fn stop_run(&self, chat_id: &str) -> Result<StoppedRun, EngineError> {
+        const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
+            let _order = lock(&h.routed_steers);
+            h.collected.store(true, std::sync::atomic::Ordering::Release);
+            (
+                h.run_id.clone(),
+                h.runtime_config.harness_id,
+                h.routed_steers.clone(),
+                h.redeliver.clone(),
+            )
+        });
+        self.note_user_stop(chat_id);
+        let Some((run_id, harness_id, ledger, redeliver)) = target else {
+            return Ok(StoppedRun::default());
+        };
+        self.terminate_run(chat_id, &run_id).await?;
+        let mut unrun = std::mem::take(&mut *lock(&redeliver));
+        {
+            let mut ledger = lock(&ledger);
+            ledger.closed = true;
+            unrun.extend(ledger.entries.drain(..));
+        }
+        unrun.retain(|s| s.after_stop || !s.starts_turn);
+        let deadline = tokio::time::Instant::now() + SETTLE;
+        while !self.is_live(chat_id, &run_id)
+            && !self.has_run(chat_id)
+            && self.turn_in_flight(chat_id)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        Ok(StoppedRun {
+            ran: true,
+            harness_id: Some(harness_id),
+            unrun,
+        })
+    }
+
+    pub(crate) async fn run_again(&self, chat_id: &str, stopped: StoppedRun) {
+        if let Some(harness_id) = stopped.harness_id
+            && !stopped.unrun.is_empty()
+        {
+            redispatch_orphans(self, chat_id, harness_id, stopped.unrun).await;
+        }
+    }
+
+    pub(crate) fn expect_restart(&self, chat_id: &str) {
+        lock(&self.inner.resuming).insert(chat_id.to_owned());
+    }
+
+    pub(crate) fn restart_expected(&self, chat_id: &str) -> bool {
+        lock(&self.inner.resuming).contains(chat_id)
+    }
+
+    pub(crate) fn forgo_restart(&self, chat_id: &str) {
+        if lock(&self.inner.resuming).remove(chat_id) && !self.turn_in_flight(chat_id) {
+            self.inner.set_status_with_completion(
+                chat_id,
+                SessionStatus::Idle,
+                false,
+                None,
+                Some(DoneStatus::Interrupted),
+            );
+        }
+    }
+
+    pub(crate) async fn continue_stopped_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
+        let Some(host) = self.inner.doc_host() else {
+            return Ok(false);
+        };
+        let handle = self.doc_handle(chat_id)?;
+        let queue = handle.doc().read_queue().unwrap_or_default();
+        let entries = handle.doc().read_entries()?;
+        let Some((user_id, text)) = entries
+            .iter()
+            .rev()
+            .find(|e| e.role == MessageRole::User && !queue.iter().any(|row| row.id == e.id))
+            .and_then(|e| {
+                e.parts.iter().find_map(|p| match p {
+                    MessagePart::Text { text, .. } => Some((e.id.clone(), text.clone())),
+                    _ => None,
+                })
+            })
+        else {
+            return Ok(false);
+        };
+        let Some((mut request, harness_id)) = self.revival_request(chat_id, &text) else {
+            return Ok(false);
+        };
+        if native_command(&text, harness_id) {
+            return Ok(false);
+        }
+        let answered = answered_in(&entries, &user_id);
+        request.resume = None;
+        request.attachments = self
+            .last_request(chat_id)
+            .filter(|last| !answered && last.prompt == text)
+            .map(|last| last.attachments)
+            .unwrap_or_default();
+        lock(&self.inner.revivals).insert(
+            chat_id.to_owned(),
+            Revival {
+                message_id: user_id.clone(),
+                continuation: answered.then(|| resume_prompt(&text)),
+            },
+        );
+        match host
+            .dispatch_with_source_context(self, chat_id, harness_id, request, Some(user_id.clone()))
+            .await
+        {
+            Ok(run_id) if run_id.is_empty() => {
+                self.inner.drop_revival(chat_id, &user_id);
+                Ok(false)
+            }
+            Ok(_) => Ok(true),
+            Err(err) => {
+                self.inner.drop_revival(chat_id, &user_id);
+                tracing::warn!(chat = %chat_id, error = %err, "resuming a stopped turn failed");
+                let note = format!("This turn couldn't be resumed ({err}). Send a message to continue.");
+                handle.note_turn_failure(&user_id, &note)?;
+                Ok(false)
+            }
+        }
+    }
+
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
         self.note_user_stop(chat_id);
         self.terminate(chat_id).await
@@ -2599,9 +2851,15 @@ impl SessionsEngine {
     }
 
     pub async fn terminate(&self, chat_id: &str) -> Result<bool, EngineError> {
-        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
+        let Some(run_id) = lock(&self.inner.runs).get(chat_id).map(|h| h.run_id.clone()) else {
+            return Ok(false);
+        };
+        self.terminate_run(chat_id, &run_id).await
+    }
+
+    async fn terminate_run(&self, chat_id: &str, run_id: &str) -> Result<bool, EngineError> {
+        let target = lock(&self.inner.runs).get(chat_id).filter(|h| h.run_id == run_id).map(|h| {
             (
-                h.run_id.clone(),
                 h.interrupt_token.clone(),
                 h.cancel.clone(),
                 h.pending_inputs.clone(),
@@ -2609,7 +2867,7 @@ impl SessionsEngine {
                 h.retiring.clone(),
             )
         });
-        let Some((run_id, token, cancel, pending, ledger, retiring)) = target else {
+        let Some((token, cancel, pending, ledger, retiring)) = target else {
             return Ok(false);
         };
         {
@@ -2623,7 +2881,7 @@ impl SessionsEngine {
         }
         token.cancel();
         for _ in 0..500 {
-            if !self.is_live(chat_id, &run_id) {
+            if !self.is_live(chat_id, run_id) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2982,6 +3240,19 @@ impl SessionsEngine {
 
     fn set_status(&self, chat_id: &str, status: SessionStatus, fresh_start: bool) {
         self.inner.set_status(chat_id, status, fresh_start);
+    }
+
+    fn show_working(
+        &self,
+        chat_id: &str,
+        turn_state: &Mutex<TurnState>,
+        ledger: &Mutex<RoutedSteerLedger>,
+    ) {
+        let turn = lock(turn_state);
+        let taken = lock(ledger);
+        if turn.active && !taken.closed {
+            self.set_status(chat_id, SessionStatus::Working, false);
+        }
     }
 }
 
@@ -3383,6 +3654,7 @@ impl Inner {
     ) {
         let now = Utc::now();
         let delegated = self.delegated_waits(chat_id);
+        let stopped = self.stopped_row(chat_id);
         let resumes = {
             let mut resuming = lock(&self.resuming);
             if status == SessionStatus::Working {
@@ -3430,6 +3702,7 @@ impl Inner {
                     waiting: None,
                     blocked_on_wait: false,
                     pending_steers: Vec::new(),
+                    stopped: None,
                 });
             let was_active = matches!(
                 entry.status,
@@ -3437,6 +3710,7 @@ impl Inner {
             );
             let was = entry.status;
             entry.waiting = waiting;
+            entry.stopped = stopped;
             if status != SessionStatus::Working || !was_active {
                 entry.blocked_on_wait = false;
             }
@@ -3527,33 +3801,83 @@ impl Inner {
         Some(waiting)
     }
 
+    fn stopped_row(&self, chat_id: &str) -> Option<zeron_proto::SessionStopped> {
+        self.delegations.get()?.stopped_row(chat_id)
+    }
+
+    fn load_row(&self, chat_id: &str) {
+        let Some(old) = self
+            .workspace()
+            .and_then(|ws| ws.read_sessions().ok())
+            .into_iter()
+            .flatten()
+            .find(|s| s.chat_id == chat_id && s.device_id == self.device_id)
+        else {
+            return;
+        };
+        lock(&self.statuses).entry(chat_id.to_owned()).or_insert(Session {
+            status: SessionStatus::Idle,
+            started_at: None,
+            running_subagents: 0,
+            background_tasks: Vec::new(),
+            terminal_activity: None,
+            waiting: None,
+            blocked_on_wait: false,
+            pending_steers: Vec::new(),
+            ..old
+        });
+    }
+
+    fn refresh_stopped(&self, chat_id: &str) {
+        let stopped = self.stopped_row(chat_id);
+        if !lock(&self.statuses).contains_key(chat_id) {
+            self.load_row(chat_id);
+            let was = lock(&self.statuses).get(chat_id).is_some_and(|row| row.stopped.is_some());
+            if stopped.is_some() || was {
+                self.set_status(chat_id, SessionStatus::Idle, false);
+            }
+            return;
+        }
+        self.change_row(chat_id, |row| {
+            let changed = row.stopped != stopped;
+            row.stopped = stopped;
+            changed
+        });
+    }
+
+    fn note_new_turn(&self, chat_id: &str, user_id: &str, began: Option<chrono::DateTime<Utc>>) {
+        let Some(delegations) = self.delegations.get() else {
+            return;
+        };
+        delegations.reopen_turn(chat_id, user_id);
+        if let Some(began) = began {
+            delegations.moved_on(chat_id, began);
+        }
+    }
+
+    fn send_is_cancelled(&self, chat_id: &str, message_id: &str) -> bool {
+        lock(&self.cancelled_sends)
+            .get(chat_id)
+            .is_some_and(|ids| ids.contains(message_id))
+    }
+
+    fn send_cancelled(&self, chat_id: &str, message_id: &str) -> bool {
+        let cancelled = lock(&self.cancelled_sends)
+            .get_mut(chat_id)
+            .is_some_and(|ids| ids.remove(message_id));
+        if cancelled {
+            lock(&self.dropped_sends).insert((chat_id.to_owned(), message_id.to_owned()));
+            tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+        }
+        cancelled
+    }
+
     fn refresh_delegated(&self, chat_id: &str) {
         let delegated = self.delegated_waits(chat_id);
         let row = lock(&self.statuses).get(chat_id).map(|s| (s.status, s.waiting.is_some()));
         match (row, delegated) {
             (None, Some(_)) => {
-                if let Some(old) = self
-                    .workspace()
-                    .and_then(|ws| ws.read_sessions().ok())
-                    .into_iter()
-                    .flatten()
-                    .find(|s| s.chat_id == chat_id && s.device_id == self.device_id)
-                {
-                    lock(&self.statuses).insert(
-                        chat_id.to_owned(),
-                        Session {
-                            status: SessionStatus::Idle,
-                            started_at: None,
-                            running_subagents: 0,
-                            background_tasks: Vec::new(),
-                            terminal_activity: None,
-                            waiting: None,
-                            blocked_on_wait: false,
-                            pending_steers: Vec::new(),
-                            ..old
-                        },
-                    );
-                }
+                self.load_row(chat_id);
                 self.set_status(chat_id, SessionStatus::Idle, false);
             }
             (Some((SessionStatus::Idle, _)), None) if lock(&self.held_ends).contains_key(chat_id) => {
@@ -4989,6 +5313,18 @@ fn revival_prompt(original: &str) -> String {
          where you left off. Anything you already completed, such as edits, commands or \
          commits, is done: check before repeating it. The request is below for \
          reference; if it is not in your history yet, handle it now.\n\n\
+         <request>\n{original}\n</request>"
+    )
+}
+
+fn resume_prompt(original: &str) -> String {
+    format!(
+        "The person stopped your previous turn before it finished and has now asked you to go \
+         on. Continue where you left off. Anything you already completed, such as edits, \
+         commands or commits, is done: check before repeating it. Background commands and \
+         subagents running inside that turn were ended with it, so start again any you still \
+         need. The request is below for reference; if it is not in your history yet, handle \
+         it now.\n\n\
          <request>\n{original}\n</request>"
     )
 }
@@ -7863,8 +8199,8 @@ async fn drive_run(
                     let new_gen = {
                         let mut st = lock(&turn_state);
                         if !st.active {
-                            st.generation += 1;
-                            st.active = true;
+                            st.advance();
+                            st.began_ms = segment_started;
                         }
                         st.generation
                     };
@@ -7891,8 +8227,7 @@ async fn drive_run(
                         {
                             let mut st = lock(&turn_state);
                             if !st.active {
-                                st.generation += 1;
-                                st.active = true;
+                                st.advance();
                             }
                         }
                         inner.set_status(&chat_id, SessionStatus::Working, true);
@@ -8802,8 +9137,7 @@ async fn drive_run(
                 }
                 let has_pending = !pending.entries.is_empty();
                 if stays_alive && has_pending {
-                    st.generation += 1;
-                    st.active = true;
+                    st.advance();
                     awaiting_promoted_steered = true;
                     for steer in pending.entries.iter_mut() {
                         if steer.turn_gen < st.generation {
@@ -9032,7 +9366,11 @@ async fn drive_run(
         if let Some(h) = runs.get(&chat_id).filter(|h| h.run_id == run_id) {
             let mut ledger = lock(&h.routed_steers);
             ledger.closed = true;
-            std::mem::take(&mut ledger.entries).into()
+            if h.collected.load(std::sync::atomic::Ordering::Acquire) {
+                Vec::new()
+            } else {
+                std::mem::take(&mut ledger.entries).into()
+            }
         } else {
             Vec::new()
         }
@@ -9154,6 +9492,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         }
     }
 
@@ -11896,6 +12235,42 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_ended_before_its_sender_looked_is_not_shown_as_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
+            Arc::new(HarnessRegistry::new()),
+        );
+        let row = || sessions.session_status("chat").unwrap();
+        let turn = Mutex::new(TurnState::new(true));
+        let ledger = Mutex::new(RoutedSteerLedger::default());
+        sessions.set_status("chat", SessionStatus::Idle, false);
+
+        lock(&turn).begin_turn();
+        sessions.show_working("chat", &turn, &ledger);
+        assert_eq!(row().status, SessionStatus::Working);
+
+        lock(&turn).active = false;
+        sessions.inner.set_status_with_completion(
+            "chat",
+            SessionStatus::Idle,
+            false,
+            Some("turn".into()),
+            Some(DoneStatus::Completed),
+        );
+        sessions.show_working("chat", &turn, &ledger);
+        assert_eq!(row().status, SessionStatus::Idle);
+        assert_eq!(row().last_completed_turn.as_deref(), Some("turn"));
+        assert_eq!(row().last_turn_outcome.map(|o| o.status), Some(DoneStatus::Completed));
+
+        lock(&turn).begin_turn();
+        lock(&ledger).closed = true;
+        sessions.show_working("chat", &turn, &ledger);
+        assert_eq!(row().status, SessionStatus::Idle);
+    }
+
+    #[test]
     fn operational_wait_state_requires_authenticated_wait_and_survives_zero_open_tools() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
@@ -12005,6 +12380,7 @@ mod tests {
                 open_tools: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 turn_state: Arc::new(Mutex::new(TurnState::new(false))),
                 redeliver: Arc::new(Mutex::new(Vec::new())),
+                collected: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 cancel: cancel_tx,
                 engine_tx,

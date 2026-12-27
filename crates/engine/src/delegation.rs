@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
 use zeron_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
-    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, WaitingKind,
-    WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
+    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, SessionStopped,
+    WaitingKind, WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
 };
 
 use crate::doc_host::DocHost;
@@ -22,6 +22,8 @@ const KEEP_PER_PARENT: usize = 100;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 const MAX_WAKE_TRIES: u32 = 8;
+const KEEP_TURNS: usize = 500;
+const KEEP_STOPS: usize = 200;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -64,6 +66,45 @@ pub struct NewTask {
 struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
+    cut: Vec<(String, String)>,
+    stops: Vec<StopRecord>,
+    resumed: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedChat {
+    pub chat_id: String,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopRecord {
+    pub stop_id: String,
+    pub chat_id: String,
+    pub at: DateTime<Utc>,
+    #[serde(default)]
+    pub command_id: String,
+    #[serde(default)]
+    pub own_turn: bool,
+    #[serde(default)]
+    pub moved_on: bool,
+    #[serde(default)]
+    pub chats: Vec<StoppedChat>,
+    #[serde(default)]
+    pub tasks: Vec<DelegatedTask>,
+    #[serde(default)]
+    pub turns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Stopping {
+    pub turn: Option<String>,
+    pub own_turn: bool,
+    pub holds: bool,
+    pub chats: Vec<StoppedChat>,
+    pub ended: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -162,7 +203,7 @@ impl Delegations {
     pub fn register(&self, new: NewTask) -> Result<DelegatedTask, String> {
         self.update(|state| {
             let turn = (new.parent_chat_id.clone(), new.parent_turn_id.clone());
-            if state.stopped.contains(&turn) {
+            if state.stopped.contains(&turn) || state.cut.contains(&turn) {
                 return Err("This turn was stopped: it starts no more work".to_owned());
             }
             let now = Utc::now();
@@ -282,39 +323,249 @@ impl Delegations {
     }
 
     pub fn stop_parent(&self, parent: &str, current_turn: Option<&str>) -> Vec<DelegatedTask> {
-        let held = current_turn.is_some()
-            || lock(&self.inner.state)
-                .tasks
-                .iter()
-                .any(|t| t.parent_chat_id == parent && t.holds_parent());
-        if !held {
+        if current_turn.is_none() && !self.holds(parent) {
             return Vec::new();
         }
+        self.update(|state| dispose(state, parent, current_turn).0)
+    }
+
+    fn holds(&self, parent: &str) -> bool {
+        lock(&self.inner.state)
+            .tasks
+            .iter()
+            .any(|t| t.parent_chat_id == parent && t.holds_parent())
+    }
+
+    pub fn cut_turn(&self, chat: &str, turn: &str) {
+        self.update(|state| note_pair(&mut state.cut, chat, turn));
+    }
+
+    pub fn reopen_turn(&self, chat: &str, turn: &str) {
+        let key = (chat.to_owned(), turn.to_owned());
+        let closed = {
+            let state = lock(&self.inner.state);
+            state.cut.contains(&key) || state.stopped.contains(&key)
+        };
+        if closed {
+            self.update(|state| {
+                state.cut.retain(|k| *k != key);
+                state.stopped.retain(|k| *k != key);
+            });
+        }
+    }
+
+    pub fn stop_everything(&self, chat: &str, stop_id: &str, command_id: &str, stopping: Stopping) -> bool {
+        let held = self.holds(chat);
+        if !held && !stopping.own_turn && !stopping.holds && stopping.chats.is_empty() {
+            return false;
+        }
         self.update(|state| {
-            let now = Utc::now();
-            let mut turns: HashSet<String> = current_turn.map(str::to_owned).into_iter().collect();
-            let mut open = Vec::new();
-            for task in state
-                .tasks
+            let (open, tasks, turns) = dispose(state, chat, stopping.turn.as_deref());
+            let known = state.stops.iter().any(|r| r.chat_id == chat && r.stop_id == stop_id);
+            if !known {
+                state.stops.retain(|r| r.chat_id != chat || !r.moved_on);
+                state.stops.push(StopRecord {
+                    stop_id: stop_id.to_owned(),
+                    chat_id: chat.to_owned(),
+                    at: Utc::now(),
+                    command_id: command_id.to_owned(),
+                    own_turn: false,
+                    moved_on: false,
+                    chats: Vec::new(),
+                    tasks: Vec::new(),
+                    turns: Vec::new(),
+                });
+            }
+            let Some(record) = state
+                .stops
                 .iter_mut()
-                .filter(|t| t.parent_chat_id == parent && t.holds_parent())
-            {
-                turns.insert(task.parent_turn_id.clone());
-                if task.is_open() {
-                    open.push(task.clone());
-                    task.status = DelegatedStatus::Cancelled;
-                    task.settled_at = Some(now);
+                .find(|r| r.chat_id == chat && r.stop_id == stop_id)
+            else {
+                return;
+            };
+            record.own_turn |= stopping.own_turn;
+            let children = open
+                .into_iter()
+                .filter(|t| !stopping.ended.contains(&t.child_chat_id))
+                .map(|t| StoppedChat {
+                    chat_id: t.child_chat_id,
+                    device_id: t.target_device_id,
+                });
+            for child in stopping.chats.into_iter().chain(children) {
+                if !record.chats.iter().any(|c| c.chat_id == child.chat_id) {
+                    record.chats.push(child);
                 }
-                task.delivery_state = DeliveryState::Disposed;
-                task.updated_at = now;
             }
-            for turn in turns {
-                let key = (parent.to_owned(), turn);
-                if !state.stopped.contains(&key) {
-                    state.stopped.push(key);
+            record.tasks.extend(tasks);
+            record.turns.extend(turns);
+        });
+        true
+    }
+
+    pub fn ended_children(&self, parent: &str, sessions: &[Session]) -> Vec<String> {
+        let now = Utc::now();
+        self.of_parent(parent)
+            .into_iter()
+            .filter(|t| t.is_open())
+            .filter(|t| evidence(t, row_of(sessions, t), now).is_some_and(|status| status.is_settled()))
+            .map(|t| t.child_chat_id)
+            .collect()
+    }
+
+    pub fn stops(&self, chat: &str, stop_id: Option<&str>) -> Vec<StopRecord> {
+        lock(&self.inner.state)
+            .stops
+            .iter()
+            .filter(|r| r.chat_id == chat && stop_id.is_none_or(|id| r.stop_id == id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn stopped_row(&self, chat: &str) -> Option<SessionStopped> {
+        let state = lock(&self.inner.state);
+        let mut row: Option<SessionStopped> = None;
+        for record in state.stops.iter().filter(|r| r.chat_id == chat) {
+            let row = row.get_or_insert_with(|| SessionStopped {
+                since: record.at,
+                stop_ids: Vec::new(),
+                own_turn: false,
+                chats: Vec::new(),
+            });
+            row.since = row.since.max(record.at);
+            row.stop_ids.push(record.stop_id.clone());
+            row.own_turn |= record.own_turn;
+            for child in &record.chats {
+                if !row.chats.contains(&child.chat_id) {
+                    row.chats.push(child.chat_id.clone());
                 }
             }
-            open
+        }
+        row
+    }
+
+    pub fn held_by_stop(&self, chat: &str) -> bool {
+        lock(&self.inner.state)
+            .stops
+            .iter()
+            .any(|r| r.chat_id == chat && !r.moved_on)
+    }
+
+    pub fn was_resumed(&self, chat: &str, stop_id: &str) -> bool {
+        lock(&self.inner.state)
+            .resumed
+            .iter()
+            .any(|(c, id)| c == chat && id == stop_id)
+    }
+
+    pub fn note_resumed(&self, chat: &str, stop_id: &str) {
+        self.update(|state| note_pair(&mut state.resumed, chat, stop_id));
+    }
+
+    pub fn moved_on(&self, chat: &str, since: DateTime<Utc>) {
+        if !self.held_by_stop(chat) {
+            return;
+        }
+        self.update(|state| {
+            for record in state.stops.iter_mut().filter(|r| r.chat_id == chat && r.at < since) {
+                record.moved_on = true;
+                record.own_turn = false;
+            }
+            state
+                .stops
+                .retain(|r| r.chat_id != chat || !r.moved_on || !r.chats.is_empty() || !r.tasks.is_empty());
+        });
+    }
+
+    pub fn drop_stops(&self, chat: &str, stop_ids: &[String]) {
+        self.update(|state| {
+            state
+                .stops
+                .retain(|r| r.chat_id != chat || !stop_ids.contains(&r.stop_id));
+        });
+    }
+
+    fn stopped_chats(&self) -> HashSet<String> {
+        lock(&self.inner.state)
+            .stops
+            .iter()
+            .map(|r| r.chat_id.clone())
+            .collect()
+    }
+
+    pub fn restore(
+        &self,
+        records: &[StopRecord],
+        told: impl Fn(&str) -> bool,
+        rebased: impl Fn(&DelegatedTask) -> Option<DateTime<Utc>>,
+    ) {
+        let tasks: Vec<DelegatedTask> = records
+            .iter()
+            .flat_map(|record| {
+                record.tasks.iter().map(|task| {
+                    let mut task = task.clone();
+                    task.mode = DelegationMode::Async;
+                    task.updated_at = Utc::now();
+                    if task.delivery_state == DeliveryState::Delivered {
+                        let seen = task.delivery_message_id.as_deref().is_some_and(&told);
+                        task.delivery_state = if seen {
+                            DeliveryState::Acknowledged
+                        } else {
+                            DeliveryState::Pending
+                        };
+                    }
+                    if task.status == DelegatedStatus::AwaitingInput {
+                        task.status = DelegatedStatus::Running;
+                    }
+                    if !task.status.is_settled() {
+                        task.input = None;
+                        task.baseline.resumed_from = Some(record.stop_id.clone());
+                        if let Some(at) = rebased(&task) {
+                            task.baseline.last_outcome_at = Some(at);
+                        }
+                    }
+                    task
+                })
+            })
+            .collect();
+        self.update(|state| {
+            for record in records {
+                state
+                    .stopped
+                    .retain(|(chat, turn)| *chat != record.chat_id || !record.turns.contains(turn));
+            }
+            for task in tasks {
+                let replaced = state.tasks.iter().any(|t| {
+                    t.task_id != task.task_id
+                        && t.parent_chat_id == task.parent_chat_id
+                        && t.child_chat_id == task.child_chat_id
+                        && t.created_at > task.created_at
+                });
+                if replaced {
+                    continue;
+                }
+                match state.tasks.iter_mut().find(|t| t.task_id == task.task_id) {
+                    Some(old) => *old = task,
+                    None => state.tasks.push(task),
+                }
+            }
+        });
+    }
+
+    fn wake_due(&self, kind: WakeKind, task_ids: &[String], message_id: &str) -> bool {
+        let state = lock(&self.inner.state);
+        task_ids.iter().all(|id| {
+            state.tasks.iter().find(|t| t.task_id == *id).is_some_and(|t| match kind {
+                WakeKind::Results => {
+                    t.delivery_state == DeliveryState::Delivered
+                        && t.delivery_message_id.as_deref() == Some(message_id)
+                }
+                WakeKind::Question => {
+                    t.is_open()
+                        && t.input
+                            .as_ref()
+                            .is_some_and(|input| input.message_id.as_deref() == Some(message_id))
+                }
+            })
         })
     }
 
@@ -377,6 +628,43 @@ impl Delegations {
     }
 }
 
+fn note_pair(pairs: &mut Vec<(String, String)>, chat: &str, id: &str) {
+    let key = (chat.to_owned(), id.to_owned());
+    if !pairs.contains(&key) {
+        pairs.push(key);
+    }
+}
+
+fn dispose(
+    state: &mut State,
+    parent: &str,
+    current_turn: Option<&str>,
+) -> (Vec<DelegatedTask>, Vec<DelegatedTask>, Vec<String>) {
+    let now = Utc::now();
+    let mut turns: HashSet<String> = current_turn.map(str::to_owned).into_iter().collect();
+    let mut open = Vec::new();
+    let mut held = Vec::new();
+    for task in state
+        .tasks
+        .iter_mut()
+        .filter(|t| t.parent_chat_id == parent && t.holds_parent())
+    {
+        turns.insert(task.parent_turn_id.clone());
+        held.push(task.clone());
+        if task.is_open() {
+            open.push(task.clone());
+            task.status = DelegatedStatus::Cancelled;
+            task.settled_at = Some(now);
+        }
+        task.delivery_state = DeliveryState::Disposed;
+        task.updated_at = now;
+    }
+    for turn in &turns {
+        note_pair(&mut state.stopped, parent, turn);
+    }
+    (open, held, turns.into_iter().collect())
+}
+
 fn prune(state: &mut State) {
     let cutoff = Utc::now() - KEEP_SETTLED;
     state.tasks.retain(|t| t.holds_parent() || t.updated_at > cutoff);
@@ -394,9 +682,15 @@ fn prune(state: &mut State) {
     keep.reverse();
     let mut keep = keep.into_iter();
     state.tasks.retain(|_| keep.next().unwrap_or(true));
-    let len = state.stopped.len();
-    if len > 500 {
-        state.stopped.drain(..len - 500);
+    for pairs in [&mut state.stopped, &mut state.cut, &mut state.resumed] {
+        let len = pairs.len();
+        if len > KEEP_TURNS {
+            pairs.drain(..len - KEEP_TURNS);
+        }
+    }
+    let len = state.stops.len();
+    if len > KEEP_STOPS {
+        state.stops.drain(..len - KEEP_STOPS);
     }
 }
 
@@ -413,8 +707,17 @@ pub fn baseline_of(sessions: &[Session], chat: &Chat) -> DelegationBaseline {
         .map(|s| DelegationBaseline {
             last_completed_turn: s.last_completed_turn.clone(),
             last_outcome_at: s.last_turn_outcome.map(|o| o.finished_at),
+            resumed_from: None,
         })
         .unwrap_or_default()
+}
+
+fn resuming(task: &DelegatedTask, row: &Session) -> bool {
+    task.baseline.resumed_from.as_ref().is_some_and(|id| {
+        row.stopped
+            .as_ref()
+            .is_some_and(|stopped| stopped.stop_ids.contains(id))
+    })
 }
 
 fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> Option<DelegatedStatus> {
@@ -438,7 +741,7 @@ fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> 
             }
             let outcome = outcome?;
             match outcome.status {
-                DoneStatus::Interrupted if outcome.resumes => None,
+                DoneStatus::Interrupted if outcome.resumes || resuming(task, row) => None,
                 DoneStatus::Interrupted => Some(DelegatedStatus::Cancelled),
                 DoneStatus::Errored => Some(DelegatedStatus::Failed),
                 DoneStatus::Completed => None,
@@ -468,6 +771,9 @@ impl Supervisor {
         let mut wake = zeron_sync::wake::subscribe();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
+        for chat in self.tasks.stopped_chats() {
+            self.sessions.refresh_stopped(&chat);
+        }
         loop {
             let sessions = rows.borrow_and_update().clone();
             let chat_rows = chats.borrow_and_update().clone();
@@ -529,10 +835,19 @@ impl Supervisor {
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
+        let gone = |chat: &str| {
+            chats.iter().find(|c| c.id == chat).is_some_and(|c| c.archived) || self.workspace.chat_deleted(chat)
+        };
         for parent in self.tasks.parents() {
-            let archived = chats.iter().find(|c| c.id == parent).is_some_and(|c| c.archived);
-            if archived || self.workspace.chat_deleted(&parent) {
+            if gone(&parent) {
                 self.stop(&parent, None);
+            }
+        }
+        for chat in self.tasks.stopped_chats() {
+            if gone(&chat) {
+                let ids: Vec<String> = self.tasks.stops(&chat, None).into_iter().map(|r| r.stop_id).collect();
+                self.tasks.drop_stops(&chat, &ids);
+                self.sessions.refresh_stopped(&chat);
             }
         }
         for task in self.tasks.held().into_iter().filter(DelegatedTask::is_open) {
@@ -651,6 +966,7 @@ impl Supervisor {
         let baseline = row_of(&sessions, task).map(|s| DelegationBaseline {
             last_completed_turn: s.last_completed_turn.clone(),
             last_outcome_at: s.last_turn_outcome.map(|o| o.finished_at),
+            resumed_from: task.baseline.resumed_from.clone(),
         });
         if let Some(baseline) = baseline {
             self.tasks.update_task(&task.task_id, |task| {
@@ -774,8 +1090,10 @@ impl Supervisor {
         }
         let this = self.clone();
         let parent = parent.to_owned();
+        let task_ids: Vec<String> = tasks.iter().map(|t| t.task_id.clone()).collect();
         self.doc_host.spawn_worker(async move {
-            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
+            let due = || this.tasks.wake_due(kind, &task_ids, &message_id);
+            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text, due).await;
             let sent = match sent {
                 Ok(true) => true,
                 Ok(false) => {
@@ -819,9 +1137,48 @@ impl Supervisor {
 }
 
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
-    if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt {}) {
+    interrupt_for(doc_host, child, &uuid::Uuid::new_v4().to_string());
+}
+
+pub(crate) fn interrupt_for(doc_host: &DocHost, child: &str, stop_id: &str) {
+    let payload = SessionCommandPayload::Interrupt {
+        everything: Some(stop_id.to_owned()),
+    };
+    if let Err(error) = doc_host.queue_command(child, payload) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
     }
+}
+
+fn is_running(row: &Session, now: DateTime<Utc>) -> bool {
+    !zeron_proto::view::session_stale(row, now)
+        && (matches!(row.status, SessionStatus::Working | SessionStatus::AwaitingInput)
+            || row.waiting.is_some()
+            || row.running_subagents > 0)
+}
+
+pub(crate) fn running_below(chat: &str, chats: &[Chat], sessions: &[Session]) -> Vec<StoppedChat> {
+    let now = Utc::now();
+    let mut seen: HashSet<&str> = HashSet::from([chat]);
+    let mut next: Vec<&str> = vec![chat];
+    let mut running = Vec::new();
+    while let Some(parent) = next.pop() {
+        for child in chats.iter().filter(|c| c.parent_chat_id.as_deref() == Some(parent)) {
+            if !seen.insert(&child.id) {
+                continue;
+            }
+            next.push(&child.id);
+            let live = sessions
+                .iter()
+                .any(|s| s.chat_id == child.id && s.device_id == child.device_id && is_running(s, now));
+            if live {
+                running.push(StoppedChat {
+                    chat_id: child.id.clone(),
+                    device_id: child.device_id.clone(),
+                });
+            }
+        }
+    }
+    running
 }
 
 fn wake_item(task: &DelegatedTask) -> WakeItem {
@@ -1030,6 +1387,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         }
     }
 
@@ -1074,6 +1432,121 @@ mod tests {
         store.register(new_task("c", "t2")).expect("the person's next turn starts work again");
         assert_eq!(store.views("parent", &[])[0].cohort, CohortDisposition::Stopped);
         assert_eq!(store.views("parent", &[])[2].cohort, CohortDisposition::Open);
+    }
+
+    fn stopping(turn: Option<&str>, chats: &[&str]) -> Stopping {
+        Stopping {
+            turn: turn.map(str::to_owned),
+            own_turn: turn.is_some(),
+            holds: false,
+            ended: Vec::new(),
+            chats: chats
+                .iter()
+                .map(|id| StoppedChat {
+                    chat_id: (*id).to_owned(),
+                    device_id: "mac".into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_stop_everything_is_kept_across_a_restart_and_restores_what_it_took() {
+        let (dir, store) = store();
+        let task = store.register(new_task("a", "t1")).unwrap();
+        assert!(store.stop_everything("parent", "s1", "c1", stopping(Some("t1"), &["side"])));
+        assert!(store.stop_everything("parent", "s1", "c1", stopping(Some("t1"), &["side", "late"])));
+        assert!(store.waiting_on("parent").is_none());
+        assert!(store.register(new_task("b", "t1")).is_err());
+
+        let store = Delegations::open(dir.path());
+        let row = store.stopped_row("parent").unwrap();
+        assert_eq!(row.stop_ids, ["s1"], "one record for one stop");
+        assert_eq!(row.chats, ["side", "a", "late"]);
+        assert!(row.own_turn && store.held_by_stop("parent"));
+
+        let records = store.stops("parent", None);
+        store.restore(&records, |_| false, |_| None);
+        store.drop_stops("parent", &row.stop_ids);
+        let back = store.of_parent("parent").remove(0);
+        assert!(back.is_open());
+        assert_eq!(back.task_id, task.task_id);
+        assert_eq!(store.waiting_on("parent").unwrap().len(), 1);
+        assert!(store.stopped_row("parent").is_none());
+        store.register(new_task("b", "t1")).unwrap();
+    }
+
+    #[test]
+    fn nothing_to_stop_leaves_nothing_to_resume() {
+        let (_dir, store) = store();
+        assert!(!store.stop_everything("parent", "s1", "c1", stopping(None, &[])));
+        assert!(store.stopped_row("parent").is_none());
+    }
+
+    #[test]
+    fn a_new_turn_gives_up_the_stopped_one_and_keeps_the_side_chats() {
+        let (_dir, store) = store();
+        store.stop_everything("parent", "s1", "c1", stopping(Some("t1"), &["side"]));
+        let at = store.stops("parent", None)[0].at;
+        store.moved_on("parent", at);
+        assert!(store.held_by_stop("parent"), "a turn that began before the stop is the stopped one");
+        store.moved_on("parent", at + chrono::Duration::milliseconds(1));
+        let row = store.stopped_row("parent").unwrap();
+        assert!(!row.own_turn && !store.held_by_stop("parent"));
+        assert_eq!(row.chats, ["side"]);
+
+        store.stop_everything("alone", "s2", "c2", stopping(Some("t1"), &[]));
+        store.moved_on("alone", Utc::now() + chrono::Duration::seconds(1));
+        assert!(store.stopped_row("alone").is_none());
+    }
+
+    #[test]
+    fn a_cut_turn_starts_no_more_work_until_its_message_runs_again() {
+        let (_dir, store) = store();
+        let kept = store.register(new_task("a", "t1")).unwrap();
+        store.cut_turn("parent", "t1");
+        assert!(store.register(new_task("b", "t1")).is_err());
+        assert!(store.of_parent("parent").iter().all(|t| t.task_id != kept.task_id || t.is_open()));
+        store.reopen_turn("parent", "t1");
+        store.register(new_task("b", "t1")).unwrap();
+    }
+
+    #[test]
+    fn a_child_stopped_with_its_parent_is_still_open_until_it_resumes() {
+        let mut task = {
+            let (_dir, store) = store();
+            store.register(new_task("a", "t1")).unwrap()
+        };
+        task.status = DelegatedStatus::Running;
+        let mut stopped = row(SessionStatus::Idle);
+        stopped.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+            status: DoneStatus::Interrupted,
+            finished_at: Utc::now() + chrono::Duration::seconds(1),
+            resumes: false,
+        });
+        assert_eq!(evidence(&task, Some(&stopped), Utc::now()), Some(DelegatedStatus::Cancelled));
+        task.baseline.resumed_from = Some("s1".into());
+        assert_eq!(evidence(&task, Some(&stopped), Utc::now()), Some(DelegatedStatus::Cancelled));
+        stopped.stopped = Some(SessionStopped {
+            since: Utc::now(),
+            stop_ids: vec!["s1".into()],
+            own_turn: true,
+            chats: Vec::new(),
+        });
+        assert_eq!(evidence(&task, Some(&stopped), Utc::now()), None);
+    }
+
+    #[test]
+    fn a_store_from_an_older_zeron_opens() {
+        let (dir, store) = store();
+        store.register(new_task("a", "t1")).unwrap();
+        let path = dir.path().join("delegated-tasks.json");
+        let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for field in ["cut", "stops", "resumed"] {
+            state.as_object_mut().unwrap().remove(field);
+        }
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(Delegations::open(dir.path()).of_parent("parent").len(), 1);
     }
 
     #[test]

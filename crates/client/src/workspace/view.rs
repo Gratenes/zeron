@@ -984,6 +984,7 @@ mod tests {
             waiting,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         };
         let device = |id: &str, name: &str| -> zeron_proto::Device {
             serde_json::from_value(serde_json::json!({ "id": id, "name": name, "platform": "macos" })).unwrap()

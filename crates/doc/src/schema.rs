@@ -757,6 +757,23 @@ impl SessionDoc {
         Ok(())
     }
 
+    pub fn remove_message(&self, id: &str) -> Result<bool, DocError> {
+        let messages = self.doc.get_list("messages");
+        let at = (0..messages.len()).rev().find(|at| match messages.get(*at) {
+            Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) => matches!(
+                map.get("id"),
+                Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == id
+            ),
+            _ => false,
+        });
+        let Some(at) = at else {
+            return Ok(false);
+        };
+        messages.delete(at, 1)?;
+        self.commit();
+        Ok(true)
+    }
+
     pub fn read_entries(&self) -> Result<Vec<SessionMessageEntry>, DocError> {
         Ok(self.read_entries_shared()?.iter().map(|e| (**e).clone()).collect())
     }
@@ -2529,6 +2546,32 @@ mod tests {
         assert_eq!(check(&doc, "nothing again"), 0);
     }
     use crate::parts::fold_event_into_parts;
+
+    #[test]
+    fn a_removed_message_leaves_its_neighbours_and_can_be_written_again() {
+        let doc = SessionDoc::init("removal").unwrap();
+        let entry = |id: &str| SessionMessageEntry {
+            duration_ms: None,
+            id: id.into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: "t0".into(), text: id.into() }],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+        };
+        let ids = |doc: &SessionDoc| -> Vec<String> {
+            doc.read_entries().unwrap().into_iter().map(|e| e.id).collect()
+        };
+        for id in ["a", "b", "c"] {
+            doc.push_message(&entry(id)).unwrap();
+        }
+        assert!(doc.remove_message("b").unwrap());
+        assert_eq!(ids(&doc), ["a", "c"]);
+        assert!(!doc.remove_message("b").unwrap());
+        doc.push_message(&entry("b")).unwrap();
+        assert_eq!(ids(&doc), ["a", "c", "b"]);
+    }
 
     #[test]
     fn fork_seam_round_trips_through_the_doc() {

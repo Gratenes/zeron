@@ -555,6 +555,7 @@ impl SessionsEngine {
                 message_id,
                 fork_history: false,
                 after_stop: false,
+                starts_turn: true,
                 request: Some(Box::new(request)),
                 turn_gen: 0,
             });

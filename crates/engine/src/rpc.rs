@@ -1156,6 +1156,14 @@ impl EngineRpc {
             })
     }
 
+    fn host_resumes_stops(&self, chat_id: &str) -> bool {
+        self.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .is_none_or(|chat| self.doc_host.resumes_stops(&chat.device_id))
+    }
+
     fn delete_cloud_machines(&self, chat_ids: Vec<String>) {
         if chat_ids.is_empty() {
             return;
@@ -2916,6 +2924,8 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
+            | methods::STOP_EVERYTHING
+            | methods::RESUME_EVERYTHING
             | methods::LIST_DELEGATED_TASKS
             | methods::WATCH_CHECKOUT_DIFFS
             | methods::WATCH_WORKSPACE_GIT_STATUS
@@ -4468,6 +4478,40 @@ impl RpcService for EngineRpc {
                 let p: StopWaitingParams = parse_params(params)?;
                 let stopped = self.sessions.stop_waiting(&p.chat_id);
                 RpcReply::value(&serde_json::json!({ "stopped": stopped }))
+            }
+            methods::STOP_EVERYTHING => {
+                let p: StopWaitingParams = parse_params(params)?;
+                let stop_id = uuid::Uuid::new_v4().to_string();
+                let command_id = self
+                    .doc_host
+                    .queue_command(
+                        &p.chat_id,
+                        zeron_doc::SessionCommandPayload::Interrupt {
+                            everything: Some(stop_id.clone()),
+                        },
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "commandId": command_id,
+                    "stopId": stop_id,
+                    "resumable": self.host_resumes_stops(&p.chat_id),
+                }))
+            }
+            methods::RESUME_EVERYTHING => {
+                let p: StopWaitingParams = parse_params(params)?;
+                if !self.host_resumes_stops(&p.chat_id) {
+                    return Err(RpcError::Failed(
+                        "This chat's device needs a newer Zeron to resume everything".into(),
+                    ));
+                }
+                let command_id = self
+                    .doc_host
+                    .queue_command(
+                        &p.chat_id,
+                        zeron_doc::SessionCommandPayload::ResumeStopped { stop_id: None },
+                    )
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::READ_BACKGROUND_TASK_OUTPUT => {
                 let p: BackgroundTaskParams = parse_params(params)?;

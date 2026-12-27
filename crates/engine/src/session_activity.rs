@@ -175,6 +175,7 @@ fn project(
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         });
         row.terminal_activity = Some(activity.clone());
         row.updated_at = row.updated_at.max(if activity.report.state.active() {
@@ -248,6 +249,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         };
         let activity = TerminalActivity {
             terminal_id: "pty".into(),

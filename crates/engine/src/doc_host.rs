@@ -180,6 +180,7 @@ impl zeron_sync::UrlProvider for EdgeRoomUrl {
 }
 
 mod relay;
+mod stop;
 pub use relay::relay_layer_enabled;
 
 #[derive(Debug, Clone)]
@@ -572,7 +573,8 @@ pub struct ChatDocHandle {
     command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, zeron_proto::RunRequest>>,
-    stopped_by: Mutex<Option<String>>,
+    stopped_by: Mutex<Option<stop::StopMark>>,
+    stop_held: Mutex<Vec<String>>,
     queue_paused: AtomicBool,
     queue_frozen_by_recovery: AtomicBool,
     mirror_dirty: AtomicBool,
@@ -2016,6 +2018,9 @@ impl DocHost {
             || !zeron_proto::is_cloud_device(&self.inner.config.device_id, "")
             || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
             || sessions.revival_pending(&handle.chat_id)
+            || sessions
+                .stop_store()
+                .is_some_and(|store| store.held_by_stop(&handle.chat_id))
         {
             return;
         }
@@ -2456,6 +2461,7 @@ impl DocHost {
             steered_rows: Mutex::new(Vec::new()),
             held_sends: Mutex::new(HashMap::new()),
             stopped_by: Mutex::new(None),
+            stop_held: Mutex::default(),
             queue_paused: AtomicBool::new(recovered_queue_pending),
             queue_frozen_by_recovery: AtomicBool::new(recovered_queue_pending),
             mirror_dirty: AtomicBool::new(true),
@@ -5119,6 +5125,7 @@ impl DocHost {
         chat_id: &str,
         message_id: &str,
         text: &str,
+        due: impl Fn() -> bool,
     ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
@@ -5131,7 +5138,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if sessions.turn_in_flight(chat_id) {
+        if sessions.turn_in_flight(chat_id) || !due() {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
@@ -5200,43 +5207,6 @@ impl DocHost {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-    }
-
-    async fn interrupt_and_pause_queue(
-        &self,
-        sessions: &SessionsEngine,
-        handle: &Arc<ChatDocHandle>,
-    ) -> Result<bool, EngineError> {
-        let _drain = handle.drain_lock.lock().await;
-        let delegated = sessions.stop_delegated(&handle.chat_id);
-        for child in &delegated {
-            crate::delegation::interrupt(self, child);
-        }
-        if !sessions.turn_in_flight(&handle.chat_id)
-            && !sessions.holds_background_work(&handle.chat_id)
-        {
-            return Ok(!delegated.is_empty());
-        }
-        handle.queue_frozen_by_recovery.store(false, Ordering::Release);
-        handle.queue_paused.store(true, Ordering::Release);
-        self.cancel_held_sends(handle);
-        match sessions.interrupt(&handle.chat_id).await {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                handle.queue_paused.store(false, Ordering::Release);
-                Ok(false)
-            }
-            Err(err) => {
-                handle.queue_paused.store(false, Ordering::Release);
-                Err(err)
-            }
-        }
-    }
-
-    fn cancel_held_sends(&self, handle: &Arc<ChatDocHandle>) {
-        lock(&handle.held_sends).clear();
-        lock(&handle.steered_rows).clear();
-        handle.publish_queue();
     }
 
     async fn dispatch_queued(
@@ -5687,8 +5657,9 @@ impl DocHost {
         };
         let commands = handle.doc.read_commands()?;
         let messages = handle.doc.read_entries_shared().unwrap_or_default();
-        let current_turn_id = messages.last().map(|m| m.id.clone());
-        let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
+        let turn_is_past = |_: &str| {
+            stop::asked_turn_is_over(&sessions, chat_id, &entry, &messages, &commands)
+        };
         let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
         let disposition = evaluate_command(
             &entry,
@@ -5696,7 +5667,7 @@ impl DocHost {
                 is_processed: &is_processed,
                 now_ms: now_ms(),
                 entries: &commands,
-                current_turn_id: current_turn_id.as_deref(),
+                current_turn_id: None,
                 turn_is_past: &turn_is_past,
             },
         );
@@ -6291,15 +6262,16 @@ impl DocHost {
                 return;
             };
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
-            let current_turn_id = messages.last().map(|m| m.id.clone());
-            let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
+            let turn_is_past = |_: &str| {
+                stop::asked_turn_is_over(&sessions, &handle.chat_id, &entry, &messages, &commands)
+            };
             let disposition = evaluate_command(
                 &entry,
                 &EvaluationContext {
                     is_processed: &is_processed,
                     now_ms: now_ms(),
                     entries: &commands,
-                    current_turn_id: current_turn_id.as_deref(),
+                    current_turn_id: None,
                     turn_is_past: &turn_is_past,
                 },
             );
@@ -6520,63 +6492,13 @@ impl DocHost {
         }
     }
 
-    fn cancelled_by_stop(
-        &self,
-        handle: &Arc<ChatDocHandle>,
-        entry: &SessionCommandEntry,
-    ) -> Option<String> {
-        let message_id = match &entry.payload {
-            SessionCommandPayload::Run { message_id, .. } => message_id.clone(),
-            SessionCommandPayload::Steer { message_id, .. } => {
-                message_id.clone().unwrap_or_else(|| entry.id.clone())
-            }
-            _ => return None,
-        };
-        let stop = lock(&handle.stopped_by).clone()?;
-        let commands = handle.doc.read_commands().ok()?;
-        let at = commands.iter().position(|c| c.id == entry.id)?;
-        let stop_at = commands.iter().position(|c| c.id == stop)?;
-        (at < stop_at).then_some(message_id)
-    }
-
-    async fn execute(
+    async fn execute_command(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         entry: &SessionCommandEntry,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
-        if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
-            let (prompt, attachments) = match &entry.payload {
-                SessionCommandPayload::Run { request, .. } => {
-                    (request.prompt.clone(), request.attachments.clone())
-                }
-                SessionCommandPayload::Steer { prompt, .. } => (prompt.clone(), Vec::new()),
-                _ => (String::new(), Vec::new()),
-            };
-            let row = QueuedMessage {
-                id: message_id,
-                text: prompt,
-                attachments,
-                hold_for_turn_end: false,
-                issued_by: entry.issued_by.clone(),
-                issued_at: entry.issued_at.min(now_ms()),
-                edited_at: None,
-                delivery_gate: None,
-                config: None,
-            };
-            let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
-            if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
-                tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
-            }
-            handle.queue_paused.store(true, Ordering::Release);
-            handle.publish_queue();
-            tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: held in the queue");
-            return Ok((
-                SessionCommandStatus::Applied,
-                Some("cancelled by the Stop sent after it".into()),
-            ));
-        }
         match &entry.payload {
             SessionCommandPayload::Run {
                 request,
@@ -6699,35 +6621,23 @@ impl DocHost {
                     sessions,
                     handle,
                     prompt,
-                    message_id.clone(),
+                    Some(message_id.clone().unwrap_or_else(|| entry.id.clone())),
                     entry.issued_at,
                 )
                 .await
             }
-            SessionCommandPayload::Interrupt {} => {
-                self.await_earlier_prompts(sessions, handle, &entry.id)
-                    .await;
-                *lock(&handle.stopped_by) = Some(entry.id.clone());
-                if let Ok(commands) = handle.doc.read_commands()
-                    && let Some(at) = commands.iter().position(|c| c.id == entry.id)
-                {
-                    let earlier = commands[..at]
-                        .iter()
-                        .filter(|c| c.status == SessionCommandStatus::Pending)
-                        .filter_map(|c| match &c.payload {
-                            SessionCommandPayload::Run { message_id, .. } => {
-                                Some(message_id.clone())
-                            }
-                            SessionCommandPayload::Steer { message_id, .. } => {
-                                Some(message_id.clone().unwrap_or_else(|| c.id.clone()))
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    sessions.cancel_sent_messages(&handle.chat_id, earlier);
-                }
-                self.interrupt_and_pause_queue(sessions, handle).await?;
-                Ok((SessionCommandStatus::Applied, None))
+            SessionCommandPayload::Interrupt { everything: None } => {
+                self.stop_this_chat(sessions, handle, entry).await
+            }
+            SessionCommandPayload::Interrupt {
+                everything: Some(stop_id),
+            } => {
+                self.stop_everything_here(sessions, handle, entry, stop_id)
+                    .await
+            }
+            SessionCommandPayload::ResumeStopped { stop_id } => {
+                self.resume_everything_here(sessions, handle, entry, stop_id.as_deref())
+                    .await
             }
             SessionCommandPayload::RespondInput {
                 request_id,

@@ -9,7 +9,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionCommandStatus, SessionMessageEntry};
 use zeron_engine::delegation::Timing;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
@@ -66,6 +66,9 @@ async fn play(
 ) -> bool {
     stage.prompts.lock().unwrap().push(prompt.to_owned());
     let mut reply = format!("ok {}", prompt.chars().take(12).collect::<String>());
+    if prompt.starts_with("hold talking") {
+        let _ = tx.send(Ok(AgentEvent::TextDelta { text: "started".into() })).await;
+    }
     if let Some(name) = prompt.strip_prefix("hold ") {
         let mut gate = stage.gate(name);
         tokio::select! {
@@ -367,7 +370,7 @@ impl Rig {
 
     async fn parent_working(&self) {
         self.send("parent", HarnessId::Mock, "hold main");
-        self.until("the parent works", |r| r.status_of("parent") == Some(SessionStatus::Working)).await;
+        self.started("parent", "hold main", 1).await;
     }
 
     async fn parent_parked(&self) {
@@ -530,7 +533,7 @@ async fn settled_only_waits_for_its_whole_cohort() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
+async fn stop_everything_stops_the_children_and_disposes_their_results() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     rig.child("a", HarnessId::Codex, &rig.core.device_id);
@@ -542,15 +545,19 @@ async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
     rig.parent_parked().await;
     rig.core
         .doc_host
-        .queue_command("parent", SessionCommandPayload::Interrupt {})
+        .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some("stop".into()) })
         .unwrap();
     rig.until("a is stopped", |r| r.status_of("a") == Some(SessionStatus::Idle)).await;
+    rig.until("the parent waits no more", |r| {
+        let row = r.row();
+        row.waiting.is_none() && row.last_turn_outcome.is_some()
+    })
+    .await;
     let row = rig.row();
-    assert!(row.waiting.is_none());
     assert_eq!(row.last_completed_turn, None);
     assert_eq!(row.last_turn_outcome.map(|o| o.status), Some(DoneStatus::Interrupted));
     let commands = rig.core.doc_host.open("far").unwrap().doc().read_commands().unwrap();
-    assert!(commands.iter().any(|c| matches!(c.payload, SessionCommandPayload::Interrupt {})));
+    assert!(commands.iter().any(|c| matches!(c.payload, SessionCommandPayload::Interrupt { .. })));
     rig.core.workspace.record_session(&remote_row("far", Some("turn-1"), SessionStatus::Idle));
     rig.stage.open("a");
     tokio::time::sleep(Duration::from_millis(600)).await;
@@ -562,6 +569,32 @@ async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
     }
     rig.send("parent", HarnessId::Mock, "go on");
     rig.finished().await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_answer_right_after_a_stop_never_leaves_the_chat_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.until("a works", |r| r.status_of("a") == Some(SessionStatus::Working)).await;
+    rig.parent_parked().await;
+    let mut last = None;
+    for i in 0..15 {
+        rig.core
+            .doc_host
+            .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some(format!("stop-{i}")) })
+            .unwrap();
+        rig.send("parent", HarnessId::Mock, &format!("quick {i}"));
+        rig.until("the parent answers and rests", |r| {
+            let row = r.row();
+            row.status == SessionStatus::Idle && row.last_completed_turn.is_some() && row.last_completed_turn != last
+        })
+        .await;
+        last = rig.row().last_completed_turn;
+    }
     rig.core.shutdown().await;
 }
 
@@ -601,6 +634,7 @@ fn remote_row(chat: &str, completed: Option<&str>, status: SessionStatus) -> Ses
         waiting: None,
         blocked_on_wait: false,
         pending_steers: Vec::new(),
+        stopped: None,
     }
 }
 
@@ -856,5 +890,439 @@ async fn a_child_the_engines_stop_cut_off_goes_on_after_it() {
     rig.finished().await;
     assert_eq!(rig.wakes().len(), 1);
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Completed);
+    rig.core.shutdown().await;
+}
+
+impl Rig {
+    fn side_chat(&self, id: &str, parent: &str, kind: ChildKind) {
+        self.core
+            .workspace
+            .create_chat_hosted(
+                id,
+                None,
+                Some(&self.core.device_id),
+                None,
+                Some(config(HarnessId::Codex)),
+                Some(std::env::temp_dir().display().to_string()),
+                Some(parent.into()),
+                Some(kind),
+            )
+            .unwrap();
+    }
+
+    fn command(&self, chat: &str, payload: SessionCommandPayload) -> String {
+        self.core.doc_host.queue_command(chat, payload).unwrap()
+    }
+
+    fn stop(&self, chat: &str) -> String {
+        self.command(chat, SessionCommandPayload::Interrupt { everything: None })
+    }
+
+    async fn acted_on(&self, chat: &str, command_id: &str) -> SessionCommandStatus {
+        let status = |r: &Self| {
+            let commands = r.core.doc_host.open(chat).unwrap().doc().read_commands().unwrap();
+            commands.into_iter().find(|c| c.id == command_id).unwrap().status
+        };
+        self.until("the command is acted on", |r| status(r) != SessionCommandStatus::Pending).await;
+        status(self)
+    }
+
+    async fn stop_everything(&self) -> Value {
+        let reply = self.rpc(methods::STOP_EVERYTHING, json!({ "chatId": "parent" })).await.unwrap();
+        self.acted_on("parent", reply["commandId"].as_str().unwrap()).await;
+        reply
+    }
+
+    async fn resume_everything(&self) {
+        let reply = self.rpc(methods::RESUME_EVERYTHING, json!({ "chatId": "parent" })).await.unwrap();
+        assert_eq!(
+            self.acted_on("parent", reply["commandId"].as_str().unwrap()).await,
+            SessionCommandStatus::Applied
+        );
+    }
+
+    async fn started(&self, chat: &str, prompt: &str, times: usize) {
+        self.until(&format!("{chat} runs {prompt:?} for the {times}. time"), |r| {
+            r.status_of(chat) == Some(SessionStatus::Working) && r.ran(prompt) == times
+        })
+        .await;
+    }
+
+    async fn idle(&self, chat: &str) {
+        self.until(&format!("{chat} is idle"), |r| r.status_of(chat) == Some(SessionStatus::Idle)).await;
+    }
+
+    fn ran(&self, prompt: &str) -> usize {
+        self.stage.prompts.lock().unwrap().iter().filter(|p| *p == prompt).count()
+    }
+
+    fn commands(&self, chat: &str) -> Vec<SessionCommandPayload> {
+        let commands = self.core.doc_host.open(chat).unwrap().doc().read_commands().unwrap();
+        commands.into_iter().map(|c| c.payload).collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_this_chat_leaves_its_children_running_and_they_still_wake_it() {
+    for persistent in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::new(dir.path(), persistent);
+        rig.child("a", HarnessId::Codex, &rig.core.device_id);
+        rig.side_chat("side", "parent", ChildKind::Side);
+        rig.parent_working().await;
+        rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+        rig.send("side", HarnessId::Codex, "hold side");
+        rig.started("a", "hold a", 1).await;
+        rig.started("side", "hold side", 1).await;
+        let stop = rig.stop("parent");
+        assert_eq!(rig.acted_on("parent", &stop).await, SessionCommandStatus::Applied);
+        rig.until("the parent waits on a", |r| {
+            let row = r.row();
+            row.status == SessionStatus::Idle && row.waiting.is_some()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(rig.status_of("a"), Some(SessionStatus::Working), "persistent {persistent}");
+        assert_eq!(rig.status_of("side"), Some(SessionStatus::Working));
+        assert_eq!(rig.ran("hold main"), 1, "the stopped turn stays stopped");
+        assert!(rig.row().stopped.is_none(), "nothing to resume");
+        rig.stage.open("a");
+        rig.until("the result wakes it", |r| r.wakes().len() == 1).await;
+        assert!(rig.wakes()[0].1.contains("result a"));
+        rig.finished().await;
+        rig.stage.open("side");
+        rig.idle("side").await;
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_chat_that_only_waits_leaves_it_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.started("a", "hold a", 1).await;
+    rig.parent_parked().await;
+    for _ in 0..2 {
+        let stop = rig.stop("parent");
+        rig.acted_on("parent", &stop).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rig.status_of("a"), Some(SessionStatus::Working));
+    assert!(rig.row().waiting.is_some());
+    rig.never_completed();
+    rig.stage.open("a");
+    rig.finished().await;
+    assert_eq!(rig.wakes().len(), 1);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_just_before_the_stop_runs_while_the_children_go_on() {
+    for persistent in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::new(dir.path(), persistent);
+        rig.child("a", HarnessId::Codex, &rig.core.device_id);
+        rig.parent_working().await;
+        rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+        rig.started("a", "hold a", 1).await;
+        rig.send("parent", HarnessId::Mock, "one more thing");
+        rig.stop("parent");
+        rig.until("the message runs", |r| r.ran("one more thing") == 1).await;
+        rig.until("the parent waits again", |r| {
+            let row = r.row();
+            row.status == SessionStatus::Idle && row.waiting.is_some()
+        })
+        .await;
+        assert_eq!(rig.status_of("a"), Some(SessionStatus::Working), "persistent {persistent}");
+        assert_eq!(rig.ran("hold main"), 1);
+        rig.stage.open("a");
+        rig.finished().await;
+        assert_eq!(rig.ran("one more thing"), 1);
+        assert_eq!(rig.wakes().len(), 1);
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_turn_starts_no_more_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("late", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    let stop = rig.stop("parent");
+    rig.acted_on("parent", &stop).await;
+    rig.idle("parent").await;
+    let register = json!({ "chatId": "parent", "childChatId": "late", "messageId": "m", "title": "late" });
+    rig.rpc(methods::REGISTER_DELEGATED_TASK, register.clone()).await.unwrap_err();
+    rig.send("parent", HarnessId::Mock, "hold next");
+    rig.started("parent", "hold next", 1).await;
+    rig.rpc(methods::REGISTER_DELEGATED_TASK, register).await.unwrap();
+    rig.core.shutdown().await;
+}
+
+async fn family(rig: &Rig) {
+    for child in ["a", "finished", "alone"] {
+        rig.child(child, HarnessId::Codex, &rig.core.device_id);
+    }
+    rig.side_chat("side", "parent", ChildKind::Side);
+    rig.side_chat("deep", "a", ChildKind::Subagent);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.delegate("finished", HarnessId::Codex, "quick", "always").await;
+    rig.delegate("alone", HarnessId::Codex, "hold alone", "always").await;
+    rig.send("side", HarnessId::Codex, "hold side");
+    rig.send("deep", HarnessId::Codex, "hold talking deep");
+    for (chat, prompt) in [
+        ("a", "hold a"),
+        ("alone", "hold alone"),
+        ("side", "hold side"),
+        ("deep", "hold talking deep"),
+    ] {
+        rig.started(chat, prompt, 1).await;
+    }
+    rig.until("one has finished", |r| {
+        r.core
+            .sessions
+            .delegations()
+            .of_parent("parent")
+            .iter()
+            .any(|t| t.child_chat_id == "finished" && t.status == DelegatedStatus::Completed)
+    })
+    .await;
+    let stop = rig.stop("alone");
+    rig.acted_on("alone", &stop).await;
+    rig.idle("alone").await;
+}
+
+fn everything_is_idle(rig: &Rig) -> bool {
+    ["parent", "a", "finished", "alone", "side", "deep"]
+        .iter()
+        .all(|chat| rig.status_of(chat) == Some(SessionStatus::Idle))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_everything_stops_the_family_and_resume_continues_only_what_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    family(&rig).await;
+    let reply = rig.stop_everything().await;
+    assert_eq!(reply["resumable"], true);
+    rig.until("all of it is idle", everything_is_idle).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(everything_is_idle(&rig), "nothing restarts on its own");
+    assert!(rig.wakes().is_empty());
+    let row = rig.row();
+    assert!(row.waiting.is_none());
+    let stopped = row.stopped.expect("it can be resumed");
+    assert!(stopped.own_turn);
+    let mut chats = stopped.chats.clone();
+    chats.sort();
+    assert_eq!(chats, ["a", "deep", "side"]);
+    assert_eq!(stopped.stop_ids, [reply["stopId"].as_str().unwrap()]);
+
+    rig.resume_everything().await;
+    for (chat, prompt) in [("parent", "hold main"), ("a", "hold a"), ("side", "hold side")] {
+        rig.started(chat, prompt, 2).await;
+    }
+    rig.until("the deep one goes on", |r| {
+        r.stage.prompts.lock().unwrap().iter().any(|p| p.contains("go on") && p.contains("hold talking deep"))
+    })
+    .await;
+    assert_eq!(rig.ran("quick"), 1);
+    assert_eq!(rig.ran("hold alone"), 1);
+    assert_eq!(rig.status_of("alone"), Some(SessionStatus::Idle));
+    rig.until("no resume is offered any more", |r| {
+        ["parent", "a", "side", "deep"]
+            .iter()
+            .all(|chat| r.core.sessions.session_status(chat).unwrap().stopped.is_none())
+    })
+    .await;
+
+    for gate in ["main", "a", "side"] {
+        rig.stage.open(gate);
+    }
+    rig.finished().await;
+    let told: Vec<String> = rig
+        .wakes()
+        .iter()
+        .flat_map(|(notice, _)| notice.tasks.iter().map(|t| t.chat_id.clone()))
+        .collect();
+    assert_eq!(told.iter().filter(|c| *c == "a").count(), 1, "{told:?}");
+    assert_eq!(told.iter().filter(|c| *c == "finished").count(), 1, "{told:?}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_everything_on_a_waiting_chat_waits_again_once_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.started("a", "hold a", 1).await;
+    rig.parent_parked().await;
+    rig.stop_everything().await;
+    rig.stop_everything().await;
+    rig.idle("a").await;
+    rig.until("it waits on nothing", |r| r.row().waiting.is_none()).await;
+    let stopped = rig.row().stopped.unwrap();
+    assert!(!stopped.own_turn, "it had no turn of its own to go on with");
+    assert_eq!(stopped.chats, ["a"]);
+    rig.resume_everything().await;
+    rig.started("a", "hold a", 2).await;
+    rig.until("it waits again", |r| r.row().waiting.is_some()).await;
+    assert_eq!(rig.ran("hold main"), 1);
+    assert_eq!(rig.status_of("parent"), Some(SessionStatus::Idle));
+    rig.stage.open("a");
+    rig.until("the result wakes it", |r| r.wakes().len() == 1).await;
+    rig.finished().await;
+    assert!(rig.wakes()[0].1.contains("result a"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everything_stays_stopped_across_a_restart_and_can_still_be_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    family(&rig).await;
+    rig.core.doc_host.queue_message("parent", "for later", Vec::new()).unwrap();
+    rig.stop_everything().await;
+    rig.until("all of it is idle", everything_is_idle).await;
+    let stage = rig.stage.clone();
+    rig.core.shutdown().await;
+    drop(rig);
+    let before = stage.prompts.lock().unwrap().len();
+
+    let rig = Rig::watch(assemble(dir.path(), &stage, true), stage);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(rig.stage.prompts.lock().unwrap().len(), before, "a restart restarts nothing");
+    let rows = rig.core.workspace.merged_sessions(&rig.core.sessions.watch_sessions());
+    let row = rows.iter().find(|r| r.chat_id == "parent").unwrap();
+    assert!(row.waiting.is_none());
+    assert!(row.stopped.as_ref().is_some_and(|s| s.own_turn && s.chats.len() == 3), "{row:?}");
+    let queue = || rig.core.doc_host.open("parent").unwrap().doc().read_queue().unwrap();
+    assert_eq!(queue().len(), 1);
+
+    rig.resume_everything().await;
+    for (chat, prompt) in [("parent", "hold main"), ("a", "hold a"), ("side", "hold side")] {
+        rig.started(chat, prompt, 2).await;
+    }
+    assert_eq!(rig.ran("quick"), 1);
+    assert_eq!(rig.ran("hold alone"), 1);
+    assert_eq!(rig.ran("for later"), 0);
+    for gate in ["main", "a", "side"] {
+        rig.stage.open(gate);
+    }
+    rig.until("the queued message follows", |r| r.ran("for later") == 1).await;
+    rig.finished().await;
+    let ended: Vec<_> = rig.tasks().await.into_iter().map(|t| (t.task.child_chat_id, t.task.status)).collect();
+    assert!(ended.contains(&("alone".to_owned(), DelegatedStatus::Cancelled)), "{ended:?}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_used_since_the_stop_is_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.child("b", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.delegate("b", HarnessId::Codex, "hold b", "always").await;
+    rig.started("a", "hold a", 1).await;
+    rig.started("b", "hold b", 1).await;
+    rig.stop_everything().await;
+    rig.idle("a").await;
+    rig.idle("b").await;
+    rig.send("a", HarnessId::Codex, "something else");
+    rig.until("the person's message runs", |r| r.ran("something else") == 1).await;
+    rig.idle("a").await;
+    rig.resume_everything().await;
+    rig.started("b", "hold b", 2).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(rig.ran("hold a"), 1, "its old turn isn't taken up again");
+    assert_eq!(rig.ran("something else"), 1);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_stop_everything_starts_only_this_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.parent_working().await;
+    rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
+    rig.started("a", "hold a", 1).await;
+    rig.stop_everything().await;
+    rig.idle("a").await;
+    rig.send("parent", HarnessId::Mock, "just a question");
+    rig.until("it is answered", |r| r.ran("just a question") == 1).await;
+    rig.idle("parent").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.status_of("a"), Some(SessionStatus::Idle));
+    let stopped = rig.row().stopped.expect("its side chats can still be resumed");
+    assert!(!stopped.own_turn);
+    rig.resume_everything().await;
+    rig.started("a", "hold a", 2).await;
+    assert_eq!(rig.ran("hold main"), 1, "the turn it moved on from stays stopped");
+    rig.stage.open("a");
+    rig.until("the result wakes it", |r| r.wakes().len() == 1).await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_elsewhere_is_stopped_and_resumed_as_its_zeron_allows() {
+    for newer in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::new(dir.path(), true);
+        rig.child("far", HarnessId::Codex, "other-device");
+        let capabilities = if newer { vec![zeron_proto::capabilities::STOP_EVERYTHING_V1.to_owned()] } else { vec![] };
+        let device: zeron_proto::Device = serde_json::from_value(json!({
+            "id": "other-device", "name": "Other", "platform": "linux", "capabilities": capabilities,
+        }))
+        .unwrap();
+        rig.core.workspace.upsert_device_row(&device);
+        rig.parent_working().await;
+        rig.delegate("far", HarnessId::Codex, "hold far", "always").await;
+        rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::Working));
+        rig.parent_parked().await;
+        let reply = rig.stop_everything().await;
+        let stop_id = reply["stopId"].as_str().unwrap().to_owned();
+        assert!(rig.commands("far").iter().any(
+            |c| matches!(c, SessionCommandPayload::Interrupt { everything: Some(id) } if *id == stop_id)
+        ));
+        let mut row = remote_row("far", None, SessionStatus::Idle);
+        row.last_turn_outcome = Some(NativeTurnOutcome {
+            status: DoneStatus::Interrupted,
+            finished_at: chrono::Utc::now(),
+            resumes: false,
+        });
+        rig.core.workspace.record_session(&row);
+        rig.resume_everything().await;
+        let resumed = rig.commands("far").into_iter().last().unwrap();
+        match resumed {
+            SessionCommandPayload::ResumeStopped { stop_id: Some(id) } if newer => assert_eq!(id, stop_id),
+            SessionCommandPayload::Steer { .. } if !newer => {}
+            other => panic!("newer {newer}: {other:?}"),
+        }
+        rig.until("it waits again", |r| r.row().waiting.is_some()).await;
+        rig.core.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_on_an_older_zeron_can_be_stopped_but_not_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.child("far", HarnessId::Codex, "other-device");
+    let reply = rig.rpc(methods::STOP_EVERYTHING, json!({ "chatId": "far" })).await.unwrap();
+    assert_eq!(reply["resumable"], false);
+    assert!(reply["commandId"].is_string() && reply["stopId"].is_string());
+    let sent = serde_json::to_value(rig.commands("far").last().unwrap()).unwrap();
+    assert_eq!(sent, json!({ "kind": "interrupt", "everything": reply["stopId"] }));
+    rig.rpc(methods::RESUME_EVERYTHING, json!({ "chatId": "far" })).await.unwrap_err();
     rig.core.shutdown().await;
 }

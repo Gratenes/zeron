@@ -2204,6 +2204,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         };
         for i in 0..300 {
             let id = format!("chat-{i:03}");
@@ -2518,6 +2519,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         }
     }
 

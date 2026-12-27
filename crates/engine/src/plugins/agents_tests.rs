@@ -81,6 +81,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         waiting: None,
         blocked_on_wait: false,
         pending_steers: Vec::new(),
+        stopped: None,
     }
 }
 

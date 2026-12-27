@@ -123,6 +123,7 @@ async fn two_clients_converge_and_stream_live_updates() {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         })
         .unwrap();
     }
@@ -422,6 +423,7 @@ async fn churn_stays_bounded_no_history_growth() {
                 waiting: None,
                 blocked_on_wait: false,
                 pending_steers: Vec::new(),
+                stopped: None,
             })
             .unwrap();
         }
@@ -571,6 +573,7 @@ fn heredoc_session(chat: &str, at: i64) -> Session {
         waiting: None,
         blocked_on_wait: false,
         pending_steers: Vec::new(),
+        stopped: None,
     }
 }
 

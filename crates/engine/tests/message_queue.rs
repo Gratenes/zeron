@@ -467,7 +467,7 @@ async fn cancelling_a_turn_freezes_the_queue_until_an_explicit_send() {
         .clone();
 
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
         .expect("queue interrupt");
     wait_for(
         || !core.sessions.turn_in_flight(CHAT),
@@ -561,10 +561,51 @@ async fn a_steer_command_for_a_turn_boundary_agent_waits_in_the_queue_for_the_tu
     core.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_keeps_a_message_sent_mid_turn_in_the_queue() {
-    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+fn steer(core: &EngineCore, id: &str, prompt: &str) {
+    core.doc_host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Steer {
+                prompt: prompt.into(),
+                message_id: Some(id.into()),
+            },
+        )
+        .expect("queue steer command");
+}
 
+fn stop(core: &EngineCore, everything: Option<&str>) -> String {
+    core.doc_host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Interrupt {
+                everything: everything.map(str::to_owned),
+            },
+        )
+        .expect("queue interrupt")
+}
+
+async fn acted_on(core: &EngineCore, command_id: &str) -> zeron_doc::SessionCommandStatus {
+    let status = || {
+        core.doc_host
+            .open(CHAT)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == command_id)
+            .unwrap()
+            .status
+    };
+    wait_for(
+        || status() != zeron_doc::SessionCommandStatus::Pending,
+        "the command to be acted on",
+    )
+    .await;
+    status()
+}
+
+async fn opening_turn(core: &EngineCore, prompts: &Mutex<Vec<String>>) {
     core.doc_host
         .queue_message(CHAT, "opening", Vec::new())
         .expect("queue opening");
@@ -573,48 +614,265 @@ async fn a_stop_keeps_a_message_sent_mid_turn_in_the_queue() {
         "the turn to start",
     )
     .await;
-    core.doc_host
-        .queue_command(
-            CHAT,
-            SessionCommandPayload::Steer {
-                prompt: "use chrome instead".into(),
-                message_id: Some("m-mid".into()),
-            },
-        )
-        .expect("queue steer command");
-    wait_for(
-        || queue_texts(&core) == vec!["use chrome instead".to_owned()],
-        "the message to wait in the queue",
-    )
-    .await;
+}
 
-    core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
-        .expect("queue interrupt");
-    wait_for(
-        || !core.sessions.turn_in_flight(CHAT),
-        "the stopped turn to settle",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(queue_texts(&core), vec!["use chrome instead".to_owned()], "still queued");
-    assert_eq!(user_messages(&core), vec!["opening".to_owned()], "not in the transcript");
-    assert!(
-        !prompts.lock().unwrap().iter().any(|p| p == "use chrome instead"),
-        "the Stop doesn't send it on by itself"
+fn ran(prompts: &Mutex<Vec<String>>, text: &str) -> usize {
+    prompts.lock().unwrap().iter().filter(|p| *p == text).count()
+}
+
+#[tokio::test]
+async fn a_message_sent_just_before_a_stop_starts_the_chat_again() {
+    for steering in [SteeringMode::TurnBoundary, SteeringMode::StepBoundary] {
+        for settled in [false, true] {
+            let (core, harness, prompts) = setup(steering).await;
+            opening_turn(&core, &prompts).await;
+            steer(&core, "m-mid", "use chrome instead");
+            if settled {
+                wait_for(
+                    || {
+                        !queue_texts(&core).is_empty()
+                            || ran(&prompts, "use chrome instead") == 1
+                    },
+                    "the message to be taken in",
+                )
+                .await;
+            }
+            let runs = harness.requests.lock().unwrap().len();
+            stop(&core, None);
+            if ran(&prompts, "use chrome instead") == 0 || !settled {
+                wait_for(
+                    || ran(&prompts, "use chrome instead") >= 1,
+                    "the message sent before the Stop to run",
+                )
+                .await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(ran(&prompts, "opening"), 1, "{steering:?} {settled}");
+            assert!(queue_texts(&core).is_empty(), "{steering:?} {settled}");
+            assert_eq!(
+                user_messages(&core),
+                vec!["opening".to_owned(), "use chrome instead".to_owned()],
+                "{steering:?} {settled}: once in the transcript"
+            );
+            if steering == SteeringMode::TurnBoundary {
+                assert_eq!(harness.requests.lock().unwrap().len(), runs + 1);
+                assert_eq!(ran(&prompts, "use chrome instead"), 1);
+                assert!(core.sessions.turn_in_flight(CHAT));
+            }
+            core.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn queued_messages_follow_a_just_sent_one_in_their_order_after_a_stop() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    for text in ["later one", "later two"] {
+        core.doc_host.queue_message(CHAT, text, Vec::new()).unwrap();
+    }
+    steer(&core, "m-mid", "do this now");
+    wait_for(|| queue_texts(&core).len() == 3, "all three to wait").await;
+    stop(&core, None);
+    wait_for(|| ran(&prompts, "do this now") == 1, "the just-sent message to run").await;
+    assert_eq!(queue_texts(&core), ["later one", "later two"]);
+    for (text, left) in [("later one", 1), ("later two", 0)] {
+        let _ = harness.finish.send(());
+        wait_for(|| ran(&prompts, text) == 1, "the next queued message to run").await;
+        wait_for(|| queue_texts(&core).len() == left, "it to leave the queue").await;
+    }
+    assert_eq!(
+        *prompts.lock().unwrap(),
+        ["opening", "do this now", "later one", "later two"]
     );
+    core.shutdown().await;
+}
 
-    core.doc_host
-        .send_queued_now(CHAT, "m-mid")
-        .await
-        .expect("send it now");
+#[tokio::test]
+async fn pressing_stop_twice_is_one_stop_and_a_later_one_stops_the_restarted_turn() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    steer(&core, "m-mid", "use chrome instead");
+    let first = stop(&core, None);
+    let second = stop(&core, None);
+    let pair = [acted_on(&core, &first).await, acted_on(&core, &second).await];
+    for status in [zeron_doc::SessionCommandStatus::Applied, zeron_doc::SessionCommandStatus::Superseded] {
+        assert_eq!(pair.iter().filter(|s| **s == status).count(), 1, "{pair:?}");
+    }
+    wait_for(|| ran(&prompts, "use chrome instead") == 1, "the message to run").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(core.sessions.turn_in_flight(CHAT), "the second press left it running");
+    let third = stop(&core, None);
+    assert_eq!(acted_on(&core, &third).await, zeron_doc::SessionCommandStatus::Applied);
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "the later Stop to stop it").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.requests.lock().unwrap().len(), 2, "nothing ran again");
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_for_a_turn_that_just_ended_leaves_the_next_one_alone() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    core.doc_host.queue_message(CHAT, "next in line", Vec::new()).unwrap();
+    let handle = core.doc_host.open(CHAT).unwrap();
+    let seen = || handle.doc().read_entries().unwrap().last().unwrap().clone();
+    wait_for(|| user_messages(&core) == ["opening"], "the turn to show").await;
+    let watched = seen().id;
+    let pressed_at = chrono::Utc::now().timestamp_millis();
+    let _ = harness.finish.send(());
+    wait_for(|| ran(&prompts, "next in line") == 1, "the next turn").await;
+    wait_for(|| seen().id != watched && core.sessions.turn_in_flight(CHAT), "it to show").await;
+    let late = zeron_doc::SessionCommandEntry {
+        id: "late-stop".into(),
+        issued_by: "phone".into(),
+        issued_at: pressed_at,
+        based_on: Some(zeron_doc::CommandBasedOn {
+            turn_id: Some(watched),
+            frontier: None,
+        }),
+        expires_at: None,
+        status: zeron_doc::SessionCommandStatus::Pending,
+        resolution: None,
+        payload: SessionCommandPayload::Interrupt { everything: None },
+    };
+    handle.doc().queue_command(&late).unwrap();
+    core.doc_host.drain_commands(&handle).await;
+    assert_eq!(acted_on(&core, "late-stop").await, zeron_doc::SessionCommandStatus::Superseded);
+    assert!(core.sessions.turn_in_flight(CHAT));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_landing_as_the_turn_ends_never_loses_or_repeats_a_message() {
+    for delay in [0u64, 1, 3, 8, 20] {
+        let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+        opening_turn(&core, &prompts).await;
+        steer(&core, "m-mid", "use chrome instead");
+        wait_for(|| queue_texts(&core).len() == 1, "the message to wait").await;
+        let _ = harness.finish.send(());
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        let pressed = stop(&core, None);
+        acted_on(&core, &pressed).await;
+        wait_for(|| ran(&prompts, "use chrome instead") >= 1, "the message to run").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(ran(&prompts, "use chrome instead"), 1, "after {delay} ms");
+        assert_eq!(ran(&prompts, "opening"), 1, "after {delay} ms");
+        assert!(queue_texts(&core).is_empty());
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stop_everything_holds_what_was_sent_and_queued_until_asked() {
+    for settled in [false, true] {
+        let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+        opening_turn(&core, &prompts).await;
+        for text in ["later one", "later two"] {
+            core.doc_host.queue_message(CHAT, text, Vec::new()).unwrap();
+        }
+        steer(&core, "m-mid", "do this now");
+        if settled {
+            wait_for(|| queue_texts(&core).len() == 3, "all three to wait").await;
+        }
+        let stopped = stop(&core, Some("stop-1"));
+        acted_on(&core, &stopped).await;
+        wait_for(|| !core.sessions.turn_in_flight(CHAT), "the turn to stop").await;
+        wait_for(
+            || queue_texts(&core) == ["do this now", "later one", "later two"],
+            "every message to be held, the just-sent one first",
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(*prompts.lock().unwrap(), ["opening"], "nothing restarts by itself");
+        assert_eq!(user_messages(&core), ["opening"], "a held message is in one place");
+        core.doc_host.send_queued_now(CHAT, "m-mid").await.expect("send it now");
+        wait_for(|| ran(&prompts, "do this now") == 1, "Send now to send it").await;
+        for text in ["later one", "later two"] {
+            let _ = harness.finish.send(());
+            wait_for(|| ran(&prompts, text) == 1, "the rest to follow").await;
+        }
+        assert_eq!(
+            *prompts.lock().unwrap(),
+            ["opening", "do this now", "later one", "later two"]
+        );
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stop_everything_holds_messages_the_agent_accepted_but_never_started() {
+    let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *harness.mailbox_gate.lock().unwrap() = Some(gate.clone());
+    opening_turn(&core, &prompts).await;
+    for (id, text) in [("m-1", "first steer"), ("m-2", "second steer")] {
+        steer(&core, id, text);
+        wait_for(|| user_messages(&core).iter().any(|t| t == text), "the agent to take it").await;
+    }
+    let stopped = stop(&core, Some("stop-1"));
+    acted_on(&core, &stopped).await;
+    wait_for(|| queue_texts(&core) == ["first steer", "second steer"], "both to be held").await;
+    assert_eq!(user_messages(&core), ["opening"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*prompts.lock().unwrap(), ["opening"]);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_plain_stop_reruns_steers_the_agent_never_started_in_order() {
+    let (core, harness, prompts) = setup(SteeringMode::StepBoundary).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *harness.mailbox_gate.lock().unwrap() = Some(gate.clone());
+    opening_turn(&core, &prompts).await;
+    for (id, text) in [("m-1", "first steer"), ("m-2", "second steer")] {
+        steer(&core, id, text);
+        wait_for(|| user_messages(&core).iter().any(|t| t == text), "the agent to take it").await;
+    }
+    stop(&core, None);
     wait_for(
-        || prompts.lock().unwrap().iter().any(|p| p == "use chrome instead"),
-        "Send now to send it",
+        || prompts.lock().unwrap().iter().skip(1).any(|p| p.contains("second steer")),
+        "both to run",
     )
     .await;
+    let after = prompts.lock().unwrap()[1..].join("\n");
+    let at = |text: &str| after.find(text).unwrap_or_else(|| panic!("{text} never ran: {after}"));
+    assert!(at("first steer") < at("second steer"));
+    assert_eq!(user_messages(&core), ["opening", "first steer", "second steer"]);
     assert!(queue_texts(&core).is_empty());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn resume_after_stop_everything_continues_the_turn_and_then_the_held_messages() {
+    let (core, harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    core.doc_host.queue_message(CHAT, "later", Vec::new()).unwrap();
+    let stopped = stop(&core, Some("stop-1"));
+    acted_on(&core, &stopped).await;
+    let row = core.sessions.session_status(CHAT).unwrap();
+    let held = row.stopped.expect("the chat says it can be resumed");
+    assert_eq!(held.stop_ids, ["stop-1"]);
+    assert!(held.own_turn);
+    let resume = core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::ResumeStopped { stop_id: None })
+        .unwrap();
+    assert_eq!(acted_on(&core, &resume).await, zeron_doc::SessionCommandStatus::Applied);
+    wait_for(|| prompts.lock().unwrap().len() == 2, "the turn to go on").await;
+    assert!(prompts.lock().unwrap()[1].contains("opening"));
+    assert_eq!(user_messages(&core), ["opening"]);
+    assert!(core.sessions.session_status(CHAT).unwrap().stopped.is_none());
+    assert_eq!(queue_texts(&core), ["later"]);
     let _ = harness.finish.send(());
+    wait_for(|| ran(&prompts, "later") == 1, "the held message to follow").await;
+    let again = core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::ResumeStopped { stop_id: None })
+        .unwrap();
+    acted_on(&core, &again).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(prompts.lock().unwrap().len(), 3, "resuming again does nothing");
     core.shutdown().await;
 }
 
@@ -687,7 +945,7 @@ async fn interrupt_bypasses_a_saturated_prompt_command_drain() {
     .await;
     let interrupt = core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
         .unwrap();
     let handle = core.doc_host.open(CHAT).unwrap();
     wait_for(
@@ -942,7 +1200,7 @@ async fn steer_now_starts_the_next_turn_when_the_previous_turn_is_already_idle()
     let id = reply["id"].as_str().expect("queue id").to_string();
 
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
         .expect("queue interrupt");
     wait_for(
         || !core.sessions.turn_in_flight(CHAT),

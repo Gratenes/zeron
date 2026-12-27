@@ -257,7 +257,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "interrupt_chat",
-            description: "Stop the chat's running turn.",
+            description: "Stop the chat's running turn. Only that chat stops: its own child chats keep running.",
             input_schema: chat_key_schema(json!({})),
         },
         ToolDef {
@@ -2727,7 +2727,7 @@ impl Tools {
         self.ensure_within_reach(&chat, args.peer).await?;
         let command_id = self
             .zeron
-            .queue_command(&chat.id, &SessionCommandPayload::Interrupt {})
+            .queue_command(&chat.id, &SessionCommandPayload::Interrupt { everything: None })
             .await?;
         self.acknowledge_turn(&chat, &json!({ "outcome": "interrupted" })).await;
         Ok(json!({ "chatId": chat.id, "commandId": command_id }))
@@ -3697,6 +3697,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             pending_steers: Vec::new(),
+            stopped: None,
         };
         let sent = tools
             .deliver(

@@ -101,10 +101,13 @@ impl RpcService for ManagedRpc {
                 if stop_work
                     && let (Some(sessions), Some(doc_host)) = (self.sessions().await, self.doc_host().await)
                 {
+                    let stop_id = uuid::Uuid::new_v4().to_string();
                     for chat in sessions.chats_with_work() {
                         match doc_host.queue_command(
                             &chat,
-                            zeron_doc::SessionCommandPayload::Interrupt {},
+                            zeron_doc::SessionCommandPayload::Interrupt {
+                                everything: Some(stop_id.clone()),
+                            },
                         ) {
                             Ok(_) => stopped += 1,
                             Err(err) => tracing::warn!(chat, error = %err, "couldn't stop a chat as the app quit"),
