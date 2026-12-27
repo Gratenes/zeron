@@ -416,6 +416,25 @@ pub struct ProjectRef {
     pub color_index: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SessionStopped {
+    pub since_ms: i64,
+    pub stop_ids: Vec<String>,
+    pub own_turn: bool,
+    pub chats: Vec<String>,
+}
+
+impl From<&zeron_proto::SessionStopped> for SessionStopped {
+    fn from(stopped: &zeron_proto::SessionStopped) -> Self {
+        Self {
+            since_ms: stopped.since.timestamp_millis(),
+            stop_ids: stopped.stop_ids.clone(),
+            own_turn: stopped.own_turn,
+            chats: stopped.chats.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SessionRow {
     pub id: String,
@@ -456,6 +475,8 @@ pub struct SessionRow {
     pub sleep_until_ms: Option<i64>,
     pub woke_at_ms: Option<i64>,
     pub waits_on_process: bool,
+    #[uniffi(default = None)]
+    pub stopped: Option<SessionStopped>,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -503,6 +524,7 @@ impl From<&zc::SessionRow> for SessionRow {
             sleep_until_ms: r.sleep_until_ms,
             woke_at_ms: r.woke_at_ms,
             waits_on_process: r.waits_on_process,
+            stopped: r.stopped.as_ref().map(SessionStopped::from),
         }
     }
 }

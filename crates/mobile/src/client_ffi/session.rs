@@ -127,6 +127,8 @@ pub struct QueueItem {
     pub edited_at_ms: Option<i64>,
     pub gate: Option<QueueGate>,
     pub action_pending: bool,
+    #[uniffi(default = false)]
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -303,6 +305,7 @@ impl From<&zc::ComposerState> for ComposerState {
                         }
                     }),
                     action_pending: q.action_pending,
+                    held: q.held,
                 })
                 .collect(),
             pending_sends: c.pending_sends.iter().map(Into::into).collect(),

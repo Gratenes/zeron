@@ -818,6 +818,7 @@ fn queue_item(item: &QueuedMessage, device_id: &str, pending: &HashSet<String>) 
             },
         }),
         action_pending: pending.contains(&item.id),
+        held: item.held,
     }
 }
 
