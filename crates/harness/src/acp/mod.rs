@@ -4,7 +4,7 @@ mod ccpa_thoughts;
 mod devin_models;
 mod hermes_names;
 const HERMES_NAMING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-mod normalize;
+pub(crate) mod normalize;
 mod permission;
 mod subagent;
 mod subagent_devin;
@@ -10085,7 +10085,7 @@ mod tests {
         let models = models_from_session(&response, &crate::claude::catalog::static_models());
         assert_eq!(
             models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
-            vec!["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
+            vec!["Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5"]
         );
         assert!(
             models[1]
