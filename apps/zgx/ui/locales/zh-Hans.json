@@ -3109,8 +3109,8 @@
       "wake_failed": "无法唤醒此会话",
       "waiting_more": "{first} 等另外 {n} 个",
       "waiting_on_chat": "另一个对话",
-      "stop_delegated": "停止子代理",
-      "stop_delegated_failed": "无法停止子代理"
+      "stop_delegated": "全部停止",
+      "stop_delegated_failed": "无法全部停止"
     },
     "tabs": {
       "keep": "保持标签页打开",

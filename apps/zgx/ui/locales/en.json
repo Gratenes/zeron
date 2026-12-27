@@ -3109,8 +3109,8 @@
       "wake_failed": "Couldn't wake this chat",
       "waiting_more": "{first} and {n} more",
       "waiting_on_chat": "Another chat",
-      "stop_delegated": "Stop subagents",
-      "stop_delegated_failed": "Couldn't stop the subagents"
+      "stop_delegated": "Stop everything",
+      "stop_delegated_failed": "Couldn't stop everything"
     },
     "tabs": {
       "keep": "Keep Tab Open",

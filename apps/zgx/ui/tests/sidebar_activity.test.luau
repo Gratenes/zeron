@@ -3,8 +3,8 @@
 -- list's foot, each opened by its title and kept so. A chat under way
 -- (running, or waiting on background work that will wake it) stays in the
 -- list; with Working turned on it is in Working, and back at the top once
--- it's done; Stop waiting releases a wait on a process, Stop subagents one
--- on its subagents. One put to sleep waits in Asleep, its corner counting down, and
+-- it's done; Stop waiting releases a wait on a process, Stop everything
+-- one on its subagents. One put to sleep waits in Asleep, its corner counting down, and
 -- shows the alarm once it wakes. (When it wakes, and that it syncs, are the
 -- engine's: its tests.) The view menu turns it on and off, opens its
 -- settings, and holds what it stands aside from out of reach. Off, the
@@ -135,7 +135,7 @@ test("Activity: a chat waiting on its subagents stays among Working, its row the
 	app:right_click(`{SIDE} >> role:button "Write the docs"`)
 	settle(app)
 	expect(app:has('"Stop waiting"')).to_be(false)
-	app:click('"Stop subagents"')
+	app:click('"Stop everything"')
 	settle(app)
 	expect(app:state("calls")).to_contain("stop_everything:a2")
 end)
