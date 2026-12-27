@@ -21,6 +21,8 @@ pub struct QueuedMessage {
     pub delivery_gate: Option<QueueDeliveryGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ChatConfig>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +68,7 @@ impl QueuedMessage {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         }
     }
 }
@@ -171,6 +174,39 @@ impl SessionDoc {
         Ok(true)
     }
 
+    pub fn set_queued_held(
+        &self,
+        held: bool,
+        which: impl Fn(&QueuedMessage) -> bool,
+    ) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
+        let queue = self.doc().get_movable_list("queue");
+        let mut changed = false;
+        for item in self.read_queue()?.iter().filter(|item| item.held != held && which(item)) {
+            let Some(index) = index_of(&queue, &item.id) else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = queue.get(index)
+            else {
+                continue;
+            };
+            if held {
+                map.insert("held", true)?;
+            } else {
+                map.delete("held")?;
+            }
+            changed = true;
+        }
+        if changed {
+            self.commit();
+        }
+        Ok(changed)
+    }
+
+    pub fn next_queued(&self) -> Result<Option<QueuedMessage>, DocError> {
+        Ok(self.read_queue()?.into_iter().find(|item| !item.held))
+    }
+
     pub fn finish_queued_edit(
         &self,
         id: &str,
@@ -264,7 +300,7 @@ impl SessionDoc {
     }
 
     pub fn take_queue_head(&self) -> Result<Option<QueuedMessage>, DocError> {
-        let Some(head) = self.read_queue()?.into_iter().next() else {
+        let Some(head) = self.next_queued()? else {
             return Ok(None);
         };
         self.take_queued(&head.id)
@@ -314,6 +350,9 @@ fn write_queued_map(map: &loro::LoroMap, item: &QueuedMessage) -> Result<(), Doc
             crate::schema::loro_value_from_json(&serde_json::to_value(config)?),
         )?;
     }
+    if item.held {
+        map.insert("held", true)?;
+    }
     Ok(())
 }
 
@@ -359,6 +398,7 @@ fn queued_from_json(v: serde_json::Value) -> Option<QueuedMessage> {
             .get("config")
             .filter(|c| !c.is_null())
             .and_then(|c| serde_json::from_value(c.clone()).ok()),
+        held: v.get("held").and_then(|held| held.as_bool()).unwrap_or(false),
     })
 }
 
@@ -410,6 +450,7 @@ mod tests {
             edited_at: None,
             delivery_gate: None,
             config: None,
+            held: false,
         }
     }
 
@@ -464,6 +505,41 @@ mod tests {
         let rows = doc.read_queue().unwrap();
         assert!(rows[0].hold_for_turn_end);
         assert!(!rows[1].hold_for_turn_end);
+    }
+
+    #[test]
+    fn a_held_row_stays_held_until_let_go_and_is_never_next() {
+        let doc = doc();
+        for (id, text) in [("q1", "one"), ("q2", "two")] {
+            doc.push_queued(&item(id, text)).unwrap();
+        }
+        assert!(doc.set_queued_held(true, |_| true).unwrap());
+        assert!(!doc.set_queued_held(true, |_| true).unwrap());
+        assert_eq!(doc.next_queued().unwrap(), None);
+        assert_eq!(doc.take_queue_head().unwrap(), None);
+        doc.push_queued(&item("q3", "three")).unwrap();
+        assert_eq!(doc.next_queued().unwrap().unwrap().id, "q3");
+
+        doc.set_queued_text("q1", "one, edited", 2_000).unwrap();
+        doc.move_queued("q1", 2).unwrap();
+        doc.finish_queued_edit("q2", Some("two, edited"), 3_000).unwrap();
+        let held = |doc: &SessionDoc| -> Vec<(String, bool)> {
+            doc.read_queue().unwrap().into_iter().map(|row| (row.id, row.held)).collect()
+        };
+        let expected = [("q2".to_owned(), true), ("q3".to_owned(), false), ("q1".to_owned(), true)];
+        assert_eq!(held(&doc), expected);
+        let copy = SessionDoc::from_doc(loro::LoroDoc::new());
+        copy.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(held(&copy), expected);
+        let json = serde_json::to_value(copy.read_queue().unwrap()).unwrap();
+        assert_eq!(json[0]["held"], true);
+        assert!(json[1].get("held").is_none());
+
+        assert!(doc.set_queued_held(false, |row| row.id == "q1").unwrap());
+        assert!(!doc.read_queue().unwrap()[2].held);
+        let taken = doc.take_queued("q2").unwrap().unwrap();
+        doc.insert_queued(0, &taken).unwrap();
+        assert!(doc.read_queue().unwrap()[0].held);
     }
 
     #[test]
