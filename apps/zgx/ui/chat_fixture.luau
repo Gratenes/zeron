@@ -578,8 +578,8 @@ stub.respond_child = function(chat: string, request: string, decision: string, o
 end
 do
 	local children_stub = require("@account/sessions") :: any
-	children_stub.stop = function(id: string): any
-		note(`stop:{id}`)
+	children_stub.stop_everything = function(id: string): any
+		note(`stop_everything:{id}`)
 		return settled(nil)
 	end
 end

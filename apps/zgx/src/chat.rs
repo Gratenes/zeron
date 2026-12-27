@@ -1137,6 +1137,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.stop_everything", move |id| async move { stop_everything(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.resume_everything", move |id| async move { resume_everything(text(&id)).await.map_err(String::from) });
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
     host.async_action("chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
     host.async_action("chat.warm_cleared", move |args| async move { warm_cleared(args).await.map_err(String::from) });
@@ -4527,6 +4529,42 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
 }
 
+fn from_before_stop_everything(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("unknown method") || error.contains("needs a newer zeron")
+}
+
+async fn stop_everything(id: String) -> Result<Value, Outcome> {
+    if id.is_empty() {
+        return Err("missing");
+    }
+    match engine::get().call("StopEverything", json!({ "chatId": id })).await {
+        Ok(answer) => Ok(Value::Bool(answer["resumable"].as_bool() == Some(true))),
+        Err(e) if from_before_stop_everything(&e) => {
+            command(&id, json!({ "kind": "interrupt" })).await?;
+            Ok(Value::Bool(false))
+        }
+        Err(e) => {
+            eprintln!("zeron-zgx: chat: stop everything for {id} wasn't taken: {e}");
+            Err(engine::outcome(&e))
+        }
+    }
+}
+
+async fn resume_everything(id: String) -> Result<Value, Outcome> {
+    if id.is_empty() {
+        return Err("missing");
+    }
+    match engine::get().call("ResumeEverything", json!({ "chatId": id })).await {
+        Ok(_) => Ok(Value::Nil),
+        Err(e) if from_before_stop_everything(&e) => Err("update"),
+        Err(e) => {
+            eprintln!("zeron-zgx: chat: resume everything for {id} wasn't taken: {e}");
+            Err(engine::outcome(&e))
+        }
+    }
+}
+
 thread_local! {
     static WARM: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
 }
@@ -7690,6 +7728,19 @@ mod tests {
         assert!(!super::steer_pending(&session, Some("m-2")));
         assert!(!super::steer_pending(&session, None));
         assert!(!super::steer_pending(&serde_json::json!({ "status": "working" }), Some("m-1")));
+    }
+
+    #[test]
+    fn an_engine_without_stop_everything_is_told_from_one_that_refused() {
+        for error in [
+            "unknown method: StopEverything",
+            "This chat's device needs a newer Zeron to resume everything",
+        ] {
+            assert!(super::from_before_stop_everything(error), "{error}");
+        }
+        for error in ["chat not found", "the device is offline", ""] {
+            assert!(!super::from_before_stop_everything(error), "{error}");
+        }
     }
 
     #[test]

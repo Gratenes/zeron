@@ -1308,7 +1308,7 @@ local function Composer(): Node
 				end
 				local child = lanes.child_of(task)
 				if child then
-					sessions.stop(child):after(function() end, function()
+					sessions.stop_everything(child):after(function() end, function()
 						own_notice:set { tone = "danger", key = "chat.delegates.stop_failed", dismissable = true }
 					end)
 					return

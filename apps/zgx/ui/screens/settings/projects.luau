@@ -303,7 +303,7 @@ local function remove()
 		return
 	end
 	for _, c in running do
-		sessions.stop(c.id):after(function()
+		sessions.stop_everything(c.id):after(function()
 			left -= 1
 			if left == 0 then
 				go()

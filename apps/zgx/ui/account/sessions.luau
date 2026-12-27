@@ -201,6 +201,14 @@ function M.stop_waiting(id: string): any
 	return ui.call("chat.stop_waiting", id)
 end
 
+function M.stop_everything(id: string): any
+	return ui.call("chat.stop_everything", id)
+end
+
+function M.resume_everything(id: string): any
+	return ui.call("chat.resume_everything", id)
+end
+
 function M.place(places: Places)
 	ui.invoke("sessions.places", places)
 end

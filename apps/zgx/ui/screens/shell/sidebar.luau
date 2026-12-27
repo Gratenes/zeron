@@ -1177,7 +1177,7 @@ local function stop_delegated_entry(chats: { sessions.Chat }): any
 		icon = "stop",
 		on_select = function()
 			for _, id in waiting do
-				sessions.stop(id):after(function() end, function()
+				sessions.stop_everything(id):after(function() end, function()
 					ds.toast.show { title = locale.s("shell.activity.stop_delegated_failed"), tone = "danger" }
 				end)
 			end

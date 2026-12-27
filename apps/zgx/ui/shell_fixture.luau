@@ -724,6 +724,16 @@ stub.stop = function(id: string): any
 	publish()
 	return answer(nil)
 end
+stub.stop_everything = function(id: string): any
+	note(`stop_everything:{id}`)
+	local c = find(id)
+	if c then
+		c.status = nil
+		c.waiting = nil
+	end
+	publish()
+	return answer(true)
+end
 ui.command {
 	id = "fixture.engine_offline",
 	title = "Fixture: no engine to ask",

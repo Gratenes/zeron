@@ -137,7 +137,7 @@ test("Activity: a chat waiting on its subagents stays among Working, its row the
 	expect(app:has('"Stop waiting"')).to_be(false)
 	app:click('"Stop subagents"')
 	settle(app)
-	expect(app:state("calls")).to_contain("stop:a2")
+	expect(app:state("calls")).to_contain("stop_everything:a2")
 end)
 
 test("Activity: a subagent's approval is its parent's, out of the shelf", function()

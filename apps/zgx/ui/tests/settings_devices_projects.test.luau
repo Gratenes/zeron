@@ -170,7 +170,7 @@ test("a project is removed after a confirm that says its folder stays, its runni
 	app:click(`{dialog} >> role:button "Remove project"`)
 	app:frames(30)
 	local calls = said(app)
-	local stop_at = string.find(calls, "stop:a1", 1, true)
+	local stop_at = string.find(calls, "stop_everything:a1", 1, true)
 	local delete_at = string.find(calls, "delete_project:atlas", 1, true)
 	expect(stop_at ~= nil and delete_at ~= nil and stop_at < delete_at).to_be(true)
 	expect(app:state("settings_project_removing_open")).to_be(false)

@@ -132,7 +132,7 @@ test("delegated children say what they run on, where, and what they ask; Stop en
 	expect(tree).to_contain("Cursor")
 	app:click('role:button "Stop Draft the release notes"')
 	app:frames(5)
-	expect(app:state("calls")).to_contain("stop:k2")
+	expect(app:state("calls")).to_contain("stop_everything:k2")
 	expect(app:state("calls")).never.to_contain("stop_task:")
 	expect(app:error()).to_be(nil)
 end)

@@ -136,7 +136,7 @@ test("removing Cloud's row counts every copy's sessions, stops the running one, 
 	app:click(`{dialog} >> role:button "Remove project"`)
 	app:frames(30)
 	local calls = said(app)
-	local stop_at = string.find(calls, "stop:zc1a", 1, true)
+	local stop_at = string.find(calls, "stop_everything:zc1a", 1, true)
 	expect(stop_at ~= nil).to_be(true)
 	for _, id in { "zc1", "zc2", "zc3" } do
 		local at = string.find(calls, `delete_project:{id}`, 1, true)
