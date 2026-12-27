@@ -681,10 +681,10 @@ rust = [["zeron-engine", "endpoint_models_join_the_builtins_with_claude_effort_l
 
 [[feature]]
 id = "stop-this-chat"
-title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again). StopEverything also stops every running chat below it and holds what was not run; ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1)"
+title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again; a Stop never ends a turn that began after it was pressed). StopEverything also stops every running chat below it and holds every queued message until it is sent, also after a Resume (QueuedMessage.held); ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1). zgx's and the phone's 'Stop subagents' items use StopEverything"
 owner = "Zeron Management (8a6897a4)"
 branch = "stop-this-chat"
-commits = ["c294d78b1"]
+commits = ["c294d78b1", "ae8d34a8a", "06d851fc3", "c568e0e1f", "d8a7d0f9a"]
 markers = [
   ["crates/rpc/src/lib.rs", '"StopEverything"'],
   ["crates/rpc/src/lib.rs", '"ResumeEverything"'],
@@ -694,5 +694,14 @@ markers = [
   ["crates/engine/src/doc_host.rs", 'self\.resume_everything_here\('],
   ["crates/client/src/session/mod.rs", 'pub fn stop_everything'],
   ["crates/mobile/src/client_ffi/session.rs", 'pub fn stop_everything'],
+  ["crates/doc/src/queue.rs", 'pub held: bool'],
+  ["crates/engine/src/doc_host/stop.rs", 'fn keep_held'],
+  ["crates/engine/src/sessions.rs", 'fn began_since'],
+  ["crates/client/src/workspace/view.rs", 'pub stopped: Option<'],
+  ["crates/mobile/src/client_ffi/types.rs", 'pub struct SessionStopped'],
+  ["apps/zgx/src/chat.rs", '"chat\.stop_everything"'],
+  ["apps/zgx/src/chat.rs", '"chat\.resume_everything"'],
+  ["apps/zgx/ui/screens/shell/sidebar.luau", 'sessions\.stop_everything\('],
+  ["apps/android/app/src/main/java/sh/zeron/android/ui/Companions.kt", 'model\.stopEverything\('],
 ]
-rust = [["zeron-engine", "stop_everything"], ["zeron-engine", "stopping_this_chat"], ["zeron-engine", "just_before_a_stop"], ["zeron-engine", "everything_stays_stopped"], ["zeron-doc", "stop_and_resume_commands_keep_their_wire_shape"]]
+rust = [["zeron-engine", "stop_everything"], ["zeron-engine", "stopping_this_chat"], ["zeron-engine", "just_before_a_stop"], ["zeron-engine", "everything_stays_stopped"], ["zeron-engine", "held_message"], ["zeron-engine", "a_stop_pressed"], ["zeron-engine", "a_stop_ends_only_the_run_it_was_pressed_at"], ["zeron-doc", "stop_and_resume_commands_keep_their_wire_shape"], ["zeron-doc", "a_held_row_stays_held"]]
