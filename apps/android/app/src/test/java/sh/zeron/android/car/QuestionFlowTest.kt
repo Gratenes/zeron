@@ -14,7 +14,7 @@ class QuestionFlowTest {
     private val harnesses = question("q2", "Which harnesses should phones offer?", listOf("Claude Code", "Codex", "OpenCode", "Grok"), multi = true)
     private val note = question("q3", "Anything else?")
 
-    private fun flow(vararg questions: UserInputQuestion) = QuestionFlow(InputRequest("e1", "req-1", questions.toList()))
+    private fun flow(vararg questions: UserInputQuestion) = QuestionFlow(InputRequest("e1", "req-1", questions.toList(), false))
 
     @Test
     fun asksOneQuestionAtATimeThenSubmitsEveryAnswer() {
