@@ -276,11 +276,11 @@ def run_luau(features: list[dict]) -> None:
 def run_rust(features: list[dict]) -> None:
     print("cargo tests")
     for f in features:
-        for pkg, flt in f.get("rust", []):
+        for pkg, flt, *target in f.get("rust", []):
             if pkg == "zeron-zgx":
                 cmd, cwd = ["cargo", "test", "--locked", "--bin", "zeron-zgx", flt], ROOT / "apps/zgx"
             else:
-                cmd, cwd = ["cargo", "test", "--locked", "-p", pkg, "--lib", flt], ROOT
+                cmd, cwd = ["cargo", "test", "--locked", "-p", pkg, *(["--test", target[0]] if target else ["--lib"]), flt], ROOT
             r = sh(*cmd, cwd=cwd)
             out = r.stdout + r.stderr
             m = re.search(r"test result: (\w+)\. (\d+) passed; (\d+) failed", out)
@@ -303,7 +303,7 @@ def write_md() -> None:
     rows = []
     for f in FEATURES:
         st = f.get("status", "present")
-        tests = [f"luau `{t}`" for t in f.get("luau", [])] + [f"cargo `{p} {t}`" for p, t in f.get("rust", [])]
+        tests = [f"luau `{t}`" for t in f.get("luau", [])] + [f"cargo `{' '.join(t)}`" for t in f.get("rust", [])]
         rows.append(
             f"| `{f['id']}` | {f['title']}{(' **(' + st.upper() + ': ' + f['why'] + ')**') if st != 'present' and f.get('why') else ''} "
             f"| {f.get('owner', '')} | {('`' + f['branch'] + '`') if f.get('branch') else ''} "
