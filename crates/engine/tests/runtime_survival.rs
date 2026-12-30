@@ -553,7 +553,7 @@ async fn a_send_held_for_the_turn_end_runs_once_the_turn_is_stopped() {
     .await;
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait_for(|| prompts(&rig).len() == 2, "the held send to run").await;
     settle(&rig, 2).await;
@@ -680,7 +680,7 @@ async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
 
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait_for(
         || status(&rig.core) == Some(SessionStatus::Idle),
@@ -719,7 +719,7 @@ async fn a_stop_right_after_send_stops_that_turn() {
         .unwrap();
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait_for(
         || {
@@ -760,7 +760,7 @@ async fn a_send_right_after_stop_runs_in_a_fresh_runtime() {
     .await;
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     rig.core
         .doc_host
@@ -863,7 +863,7 @@ async fn a_send_right_before_a_stop_outlives_the_turn_it_stops() {
         .unwrap();
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait_for(
         || prompts(&rig).iter().any(|p| p == "sent before the stop"),
@@ -918,7 +918,7 @@ async fn a_stop_pressed_as_the_turn_ended_spares_the_message_sent_before_it() {
             message_id: "m-sent".into(),
         },
     );
-    command("late-stop", pressed_at + 1, SessionCommandPayload::Interrupt { everything: None });
+    command("late-stop", pressed_at + 1, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() });
     rig.core.doc_host.drain_commands(&handle).await;
     wait_for(|| prompts(&rig).len() == 2, "the message to run").await;
     let status_of = || {
@@ -949,7 +949,7 @@ async fn stop_ends_a_parked_runtime_holding_background_work() {
     settle(&rig, 1).await;
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
@@ -958,7 +958,7 @@ async fn stop_ends_a_parked_runtime_holding_background_work() {
     turn.set_background(1);
     rig.core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait_for(
         || rig.ledger.kills.load(Ordering::SeqCst) == 1,

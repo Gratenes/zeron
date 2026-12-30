@@ -467,7 +467,7 @@ async fn cancelling_a_turn_freezes_the_queue_until_an_explicit_send() {
         .clone();
 
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .expect("queue interrupt");
     wait_for(
         || !core.sessions.turn_in_flight(CHAT),
@@ -579,6 +579,7 @@ fn stop(core: &EngineCore, everything: Option<&str>) -> String {
             CHAT,
             SessionCommandPayload::Interrupt {
                 everything: everything.map(str::to_owned),
+                restart_with: Vec::new(),
             },
         )
         .expect("queue interrupt")
@@ -596,7 +597,7 @@ async fn late_stop(core: &EngineCore, pressed_at: i64, seen: String) -> zeron_do
         expires_at: None,
         status: zeron_doc::SessionCommandStatus::Pending,
         resolution: None,
-        payload: SessionCommandPayload::Interrupt { everything: None },
+        payload: SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() },
     };
     let handle = core.doc_host.open(CHAT).unwrap();
     handle.doc().queue_command(&late).unwrap();
@@ -705,6 +706,73 @@ async fn a_message_sent_just_before_a_stop_starts_the_chat_again() {
             core.shutdown().await;
         }
     }
+}
+
+fn queue_for_turn_end(core: &EngineCore, text: &str) -> String {
+    core.doc_host.queue_message_with_behavior(CHAT, text, Vec::new(), true).unwrap()
+}
+
+fn stop_and_start_with(core: &EngineCore, ids: &[&String]) -> String {
+    let restart_with = ids.iter().map(|id| (*id).clone()).collect();
+    core.doc_host
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with })
+        .expect("queue interrupt")
+}
+
+#[tokio::test]
+async fn a_queued_message_sent_just_before_a_stop_starts_the_chat_again() {
+    for steering in [SteeringMode::TurnBoundary, SteeringMode::StepBoundary] {
+        let (core, harness, prompts) = setup(steering).await;
+        opening_turn(&core, &prompts).await;
+        queue_for_turn_end(&core, "later one");
+        queue_for_turn_end(&core, "later two");
+        let first = queue_for_turn_end(&core, "just now");
+        let second = queue_for_turn_end(&core, "and this");
+        let pressed = [
+            stop_and_start_with(&core, &[&first, &second]),
+            stop_and_start_with(&core, &[&first, &second]),
+        ];
+        let acted = [acted_on(&core, &pressed[0]).await, acted_on(&core, &pressed[1]).await];
+        for status in [zeron_doc::SessionCommandStatus::Applied, zeron_doc::SessionCommandStatus::Superseded] {
+            assert_eq!(acted.iter().filter(|s| **s == status).count(), 1, "{steering:?} {acted:?}");
+        }
+        wait_for(|| ran(&prompts, "just now") == 1, "the just-sent message to run").await;
+        settle().await;
+        assert!(core.sessions.turn_in_flight(CHAT), "{steering:?}: the second press left it running");
+        assert_eq!(queue_texts(&core), ["and this", "later one", "later two"], "{steering:?}");
+        for (text, left) in [("and this", 2), ("later one", 1), ("later two", 0)] {
+            let _ = harness.finish.send(());
+            wait_for(|| ran(&prompts, text) == 1, "the next queued message to run").await;
+            wait_for(|| queue_texts(&core).len() == left, "it to leave the queue").await;
+        }
+        assert_eq!(
+            *prompts.lock().unwrap(),
+            ["opening", "just now", "and this", "later one", "later two"],
+            "{steering:?}"
+        );
+        core.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_starts_nothing_it_does_not_name_and_nothing_held_back() {
+    let (core, _harness, prompts) = setup(SteeringMode::TurnBoundary).await;
+    opening_turn(&core, &prompts).await;
+    let held = queue_for_turn_end(&core, "held back");
+    stop_everything(&core).await;
+    assert_eq!(held_texts(&core), ["held back"]);
+    steer(&core, "m-new", "something new");
+    wait_for(|| ran(&prompts, "something new") == 1, "the new message to run").await;
+    queue_for_turn_end(&core, "for later");
+    let gone = "no-such-row".to_owned();
+    let pressed = stop_and_start_with(&core, &[&held, &gone]);
+    assert_eq!(acted_on(&core, &pressed).await, zeron_doc::SessionCommandStatus::Applied);
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "the turn to stop").await;
+    settle().await;
+    assert_eq!(*prompts.lock().unwrap(), ["opening", "something new"]);
+    assert_eq!(queue_texts(&core), ["held back", "for later"]);
+    assert_eq!(held_texts(&core), ["held back"]);
+    core.shutdown().await;
 }
 
 #[tokio::test]
@@ -1236,7 +1304,7 @@ async fn interrupt_bypasses_a_saturated_prompt_command_drain() {
     .await;
     let interrupt = core
         .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     let handle = core.doc_host.open(CHAT).unwrap();
     wait_for(
@@ -1491,7 +1559,7 @@ async fn steer_now_starts_the_next_turn_when_the_previous_turn_is_already_idle()
     let id = reply["id"].as_str().expect("queue id").to_string();
 
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .expect("queue interrupt");
     wait_for(
         || !core.sessions.turn_in_flight(CHAT),

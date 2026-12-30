@@ -55,6 +55,7 @@ struct Chats {
     made_hosts: RefCell<HashMap<String, String>>,
     starting: RefCell<HashMap<String, Json>>,
     after_create: RefCell<HashMap<String, Vec<Value>>>,
+    queueing: Queueing,
     rpc: RefCell<Option<Rpc>>,
     asks: RefCell<HashMap<String, &'static str>>,
     asks_shared: RefCell<Vec<Shared>>,
@@ -1131,9 +1132,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             sent.map(|_| Value::Nil).map_err(String::from)
         } }
     });
-    host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
-        Ok(Value::Nil)
+    let c = chats.clone();
+    host.async_action("chat.interrupt", move |id| {
+        let (id, c) = (text(&id), c.clone());
+        async move {
+            c.queueing.settled(&id).await;
+            command(&id, interrupt(c.just_sent(&id))).await?;
+            Ok(Value::Nil)
+        }
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
@@ -1504,6 +1510,17 @@ impl Chats {
             self.note_ask(&id, kind, None);
         }
         Ok(())
+    }
+
+    fn just_sent(&self, id: &str) -> Vec<String> {
+        let now = now_seconds();
+        let here = self.queueing.sent(id, now);
+        for view in self.views() {
+            if let Some(open) = view.open.borrow().as_ref().filter(|o| o.id == id) {
+                return just_sent(&open.queue, here, now);
+            }
+        }
+        here
     }
 
     fn views(&self) -> Vec<Rc<View>> {
@@ -3995,11 +4012,10 @@ impl View {
             {
                 params["config"] = config;
             }
-            return engine::get()
-                .call("QueueMessage", params)
-                .await
-                .map(|_| ())
-                .map_err(|e| engine::outcome(&e));
+            let call = chats.queueing.began(&id, now_seconds());
+            let queued = engine::get().call("QueueMessage", params).await;
+            chats.queueing.ended(call, queued.as_ref().ok().and_then(|row| row["id"].as_str()));
+            return queued.map(|_| ()).map_err(|e| engine::outcome(&e));
         }
         if fresh && config["harness"].is_null() {
             eprintln!("zeron-zgx: chat: {id}: no agent to send with (the chat isn't known here yet)");
@@ -4534,6 +4550,80 @@ fn from_before_stop_everything(error: &str) -> bool {
     error.contains("unknown method") || error.contains("needs a newer zeron")
 }
 
+const JUST_SENT: i64 = 60;
+
+const QUEUEING_WAIT: (u32, std::time::Duration) = (50, std::time::Duration::from_millis(20));
+
+struct QueuedHere {
+    call: u64,
+    chat: String,
+    row: Option<String>,
+    at: i64,
+}
+
+#[derive(Default)]
+struct Queueing {
+    calls: Cell<u64>,
+    rows: RefCell<Vec<QueuedHere>>,
+}
+
+impl Queueing {
+    fn began(&self, chat: &str, at: i64) -> u64 {
+        let call = self.calls.get() + 1;
+        self.calls.set(call);
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|r| at - r.at < JUST_SENT);
+        rows.push(QueuedHere { call, chat: chat.to_owned(), row: None, at });
+        call
+    }
+
+    fn ended(&self, call: u64, row: Option<&str>) {
+        let mut rows = self.rows.borrow_mut();
+        match row {
+            Some(row) => rows.iter_mut().filter(|r| r.call == call).for_each(|r| r.row = Some(row.to_owned())),
+            None => rows.retain(|r| r.call != call),
+        }
+    }
+
+    fn going(&self, chat: &str) -> bool {
+        self.rows.borrow().iter().any(|r| r.chat == chat && r.row.is_none())
+    }
+
+    async fn settled(&self, chat: &str) {
+        let (tries, wait) = QUEUEING_WAIT;
+        for _ in 0..tries {
+            if !self.going(chat) {
+                return;
+            }
+            zgx::timer::sleep(wait).await;
+        }
+    }
+
+    fn sent(&self, chat: &str, now: i64) -> Vec<String> {
+        let rows = self.rows.borrow();
+        rows.iter().filter(|r| r.chat == chat && now - r.at < JUST_SENT).filter_map(|r| r.row.clone()).collect()
+    }
+}
+
+fn just_sent(queue: &[Json], mut here: Vec<String>, now: i64) -> Vec<String> {
+    here.retain(|id| !queue.iter().any(|q| q["id"].as_str() == Some(id)));
+    queue
+        .iter()
+        .filter(|q| q["held"].as_bool() != Some(true) && q["deliveryGate"].is_null())
+        .filter(|q| seconds(&q["issuedAt"]).is_some_and(|at| now - at < JUST_SENT))
+        .filter(|q| zeron_proto::agent_messages::agent_message_sender(q["text"].as_str().unwrap_or_default()).is_none())
+        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+        .chain(here)
+        .collect()
+}
+
+fn interrupt(restart_with: Vec<String>) -> Json {
+    if restart_with.is_empty() {
+        return json!({ "kind": "interrupt" });
+    }
+    json!({ "kind": "interrupt", "restartWith": restart_with })
+}
+
 async fn stop_everything(id: String) -> Result<Value, Outcome> {
     if id.is_empty() {
         return Err("missing");
@@ -4541,7 +4631,7 @@ async fn stop_everything(id: String) -> Result<Value, Outcome> {
     match engine::get().call("StopEverything", json!({ "chatId": id })).await {
         Ok(answer) => Ok(Value::Bool(answer["resumable"].as_bool() == Some(true))),
         Err(e) if from_before_stop_everything(&e) => {
-            command(&id, json!({ "kind": "interrupt" })).await?;
+            command(&id, interrupt(Vec::new())).await?;
             Ok(Value::Bool(false))
         }
         Err(e) => {
@@ -7731,6 +7821,42 @@ mod tests {
         assert!(!super::steer_pending(&session, Some("m-2")));
         assert!(!super::steer_pending(&session, None));
         assert!(!super::steer_pending(&serde_json::json!({ "status": "working" }), Some("m-1")));
+    }
+
+    #[test]
+    fn a_stop_names_the_messages_sent_just_before_it() {
+        let now = 1_794_600_000;
+        let row = |id: &str, ago: i64| serde_json::json!({ "id": id, "text": "words", "issuedAt": (now - ago) * 1000 });
+        let mut held = row("held", 1);
+        held["held"] = true.into();
+        let mut editing = row("editing", 1);
+        editing["deliveryGate"] = serde_json::json!({ "kind": "editing" });
+        let mut agent = row("agent", 1);
+        agent["text"] = zeron_proto::agent_messages::agent_message("Helper", "c-1", "done").into();
+        let queue = [row("for later", 60), row("sent", 59), held, editing, agent, row("sent too", 0), row("fast clock", -3)];
+        let here = ["held", "sent", "not shown yet"].map(str::to_owned).to_vec();
+        let sent = super::just_sent(&queue, here, now);
+        assert_eq!(sent, ["sent", "sent too", "fast clock", "not shown yet"]);
+        assert_eq!(super::interrupt(sent[..1].to_vec()), serde_json::json!({ "kind": "interrupt", "restartWith": ["sent"] }));
+        assert_eq!(super::interrupt(super::just_sent(&queue[..1], Vec::new(), now)), serde_json::json!({ "kind": "interrupt" }));
+    }
+
+    #[test]
+    fn a_stop_names_a_message_still_on_its_way_to_the_queue() {
+        let queueing = super::Queueing::default();
+        let first = queueing.began("c", 100);
+        assert!(queueing.going("c") && !queueing.going("other"));
+        queueing.ended(first, Some("q1"));
+        assert!(!queueing.going("c"));
+        let refused = queueing.began("c", 110);
+        queueing.ended(refused, None);
+        assert!(!queueing.going("c"));
+        let elsewhere = queueing.began("other", 110);
+        queueing.ended(elsewhere, Some("q2"));
+        assert_eq!(queueing.sent("c", 120), ["q1"]);
+        assert_eq!(queueing.sent("c", 160), Vec::<String>::new());
+        queueing.began("c", 165);
+        assert_eq!(queueing.rows.borrow().len(), 2, "what was sent a minute ago is let go");
     }
 
     #[test]

@@ -635,7 +635,7 @@ async fn stop_tears_down_all_agent_work() {
     )
     .await;
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .unwrap();
     wait(
         &core,

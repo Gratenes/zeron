@@ -42,6 +42,8 @@ pub enum SessionCommandPayload {
     Interrupt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         everything: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restart_with: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     RespondInput {
@@ -70,7 +72,8 @@ impl SessionCommandPayload {
         matches!(
             self,
             SessionCommandPayload::Interrupt {
-                everything: Some(_)
+                everything: Some(_),
+                ..
             }
         )
     }
@@ -277,8 +280,8 @@ mod tests {
     #[test]
     fn newer_interrupt_still_supersedes_older_interrupt() {
         let entries = vec![
-            entry("i1", SessionCommandPayload::Interrupt { everything: None }, 1_000),
-            entry("i2", SessionCommandPayload::Interrupt { everything: None }, 2_000),
+            entry("i1", SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() }, 1_000),
+            entry("i2", SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() }, 2_000),
         ];
         let context = cx(&entries, &NEVER, &NEVER, 3_000, None);
         assert_eq!(
@@ -295,7 +298,7 @@ mod tests {
     fn a_stop_everything_is_never_superseded() {
         let mut all = entry(
             "i1",
-            SessionCommandPayload::Interrupt { everything: Some("s1".into()) },
+            SessionCommandPayload::Interrupt { everything: Some("s1".into()), restart_with: Vec::new() },
             1_000,
         );
         all.based_on = Some(CommandBasedOn {
@@ -304,7 +307,7 @@ mod tests {
         });
         let entries = vec![
             all,
-            entry("i2", SessionCommandPayload::Interrupt { everything: None }, 2_000),
+            entry("i2", SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() }, 2_000),
         ];
         let past = |_: &str| true;
         let context = cx(&entries, &NEVER, &past, 3_000, Some("turn-2"));
@@ -315,13 +318,15 @@ mod tests {
     #[test]
     fn stop_and_resume_commands_keep_their_wire_shape() {
         let json = |payload: &SessionCommandPayload| serde_json::to_value(payload).unwrap();
-        let plain = SessionCommandPayload::Interrupt { everything: None };
+        let plain = SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() };
         assert_eq!(json(&plain), serde_json::json!({ "kind": "interrupt" }));
-        let all = SessionCommandPayload::Interrupt { everything: Some("s1".into()) };
+        let all = SessionCommandPayload::Interrupt { everything: Some("s1".into()), restart_with: Vec::new() };
         assert_eq!(json(&all), serde_json::json!({ "kind": "interrupt", "everything": "s1" }));
+        let restart = SessionCommandPayload::Interrupt { everything: None, restart_with: vec!["q1".into()] };
+        assert_eq!(json(&restart), serde_json::json!({ "kind": "interrupt", "restartWith": ["q1"] }));
         let resume = SessionCommandPayload::ResumeStopped { stop_id: Some("s1".into()) };
         assert_eq!(json(&resume), serde_json::json!({ "kind": "resumeStopped", "stopId": "s1" }));
-        for payload in [plain, all, resume, SessionCommandPayload::ResumeStopped { stop_id: None }] {
+        for payload in [plain, all, restart, resume, SessionCommandPayload::ResumeStopped { stop_id: None }] {
             let back: SessionCommandPayload = serde_json::from_value(json(&payload)).unwrap();
             assert_eq!(back, payload);
         }
@@ -334,6 +339,9 @@ mod tests {
         let old: BeforeStopEverything =
             serde_json::from_value(serde_json::json!({ "kind": "interrupt", "everything": "s1" })).unwrap();
         assert_eq!(old, BeforeStopEverything::Interrupt {});
+        let old: BeforeStopEverything =
+            serde_json::from_value(serde_json::json!({ "kind": "interrupt", "restartWith": ["q1"] })).unwrap();
+        assert_eq!(old, BeforeStopEverything::Interrupt {});
         assert!(
             serde_json::from_value::<BeforeStopEverything>(serde_json::json!({ "kind": "resumeStopped" }))
                 .is_err()
@@ -342,7 +350,7 @@ mod tests {
 
     #[test]
     fn interrupt_for_past_turn_is_superseded() {
-        let mut e = entry("c1", SessionCommandPayload::Interrupt { everything: None }, 1_000);
+        let mut e = entry("c1", SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() }, 1_000);
         e.based_on = Some(CommandBasedOn {
             turn_id: Some("turn-1".into()),
             frontier: None,

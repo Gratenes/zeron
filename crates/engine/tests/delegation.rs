@@ -549,7 +549,7 @@ async fn stop_everything_stops_the_children_and_disposes_their_results() {
     rig.parent_parked().await;
     rig.core
         .doc_host
-        .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some("stop".into()) })
+        .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some("stop".into()), restart_with: Vec::new() })
         .unwrap();
     rig.until("a is stopped", |r| r.status_of("a") == Some(SessionStatus::Idle)).await;
     rig.until("the parent waits no more", |r| {
@@ -589,7 +589,7 @@ async fn a_quick_answer_right_after_a_stop_never_leaves_the_chat_working() {
     for i in 0..15 {
         rig.core
             .doc_host
-            .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some(format!("stop-{i}")) })
+            .queue_command("parent", SessionCommandPayload::Interrupt { everything: Some(format!("stop-{i}")), restart_with: Vec::new() })
             .unwrap();
         rig.send("parent", HarnessId::Mock, &format!("quick {i}"));
         rig.until("the parent answers and rests", |r| {
@@ -919,7 +919,7 @@ impl Rig {
     }
 
     fn stop(&self, chat: &str) -> String {
-        self.command(chat, SessionCommandPayload::Interrupt { everything: None })
+        self.command(chat, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
     }
 
     async fn acted_on(&self, chat: &str, command_id: &str) -> SessionCommandStatus {
@@ -1375,7 +1375,7 @@ async fn a_child_elsewhere_is_stopped_and_resumed_as_its_zeron_allows() {
         let reply = rig.stop_everything().await;
         let stop_id = reply["stopId"].as_str().unwrap().to_owned();
         assert!(rig.commands("far").iter().any(
-            |c| matches!(c, SessionCommandPayload::Interrupt { everything: Some(id) } if *id == stop_id)
+            |c| matches!(c, SessionCommandPayload::Interrupt { everything: Some(id), .. } if *id == stop_id)
         ));
         let mut row = remote_row("far", None, SessionStatus::Idle);
         row.last_turn_outcome = Some(NativeTurnOutcome {

@@ -107,6 +107,7 @@ impl RpcService for ManagedRpc {
                             &chat,
                             zeron_doc::SessionCommandPayload::Interrupt {
                                 everything: Some(stop_id.clone()),
+                                restart_with: Vec::new(),
                             },
                         ) {
                             Ok(_) => stopped += 1,

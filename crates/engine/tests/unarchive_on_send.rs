@@ -175,7 +175,7 @@ async fn sending_a_message_unarchives_the_chat() {
         .set_chat_archived(CHAT, true)
         .expect("re-archive chat");
     core.doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None })
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
         .expect("queue interrupt");
     assert!(
         archived(&core),

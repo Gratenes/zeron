@@ -28,7 +28,7 @@ impl StopMark {
             command_id: entry.id.clone(),
             issued_by: entry.issued_by.clone(),
             issued_at: entry.issued_at,
-            everything: matches!(entry.payload, SessionCommandPayload::Interrupt { everything: Some(_) }),
+            everything: matches!(entry.payload, SessionCommandPayload::Interrupt { everything: Some(_), .. }),
             restarts,
             acted: false,
             same_press: Vec::new(),
@@ -38,6 +38,13 @@ impl StopMark {
 
 fn from_an_agent(row: &QueuedMessage) -> bool {
     zeron_proto::agent_messages::agent_message_sender(&row.text).is_some()
+}
+
+fn restart_with(stop: &SessionCommandEntry) -> &[String] {
+    match &stop.payload {
+        SessionCommandPayload::Interrupt { everything: None, restart_with } => restart_with,
+        _ => &[],
+    }
 }
 
 fn is_prompt(command: &SessionCommandEntry) -> bool {
@@ -342,14 +349,17 @@ impl DocHost {
         }
     }
 
-    fn just_sent_rows(&self, handle: &ChatDocHandle) -> Vec<String> {
+    fn just_sent_rows(&self, handle: &ChatDocHandle, stop: &SessionCommandEntry) -> Vec<String> {
         let queue = handle.doc.read_queue().unwrap_or_default();
         let sent = lock(&handle.held_sends);
         let steered = lock(&handle.steered_rows);
+        let named = restart_with(stop);
         queue
             .into_iter()
             .filter(|row| row.delivery_gate.is_none() && !row.held)
-            .filter(|row| sent.contains_key(&row.id) || steered.contains(&row.id))
+            .filter(|row| {
+                sent.contains_key(&row.id) || steered.contains(&row.id) || named.contains(&row.id)
+            })
             .map(|row| row.id)
             .collect()
     }
@@ -420,7 +430,7 @@ impl DocHost {
         if live && let Some(store) = sessions.stop_store() {
             store.cut_turn(chat_id, &current);
         }
-        let rows = self.just_sent_rows(handle);
+        let rows = self.just_sent_rows(handle, entry);
         let restarting =
             restarts && (!pending.is_empty() || !rows.is_empty() || sessions.has_unrun_steers(chat_id));
         if restarting {
@@ -445,7 +455,7 @@ impl DocHost {
             self.drain_queue(handle).await;
             return Ok((SessionCommandStatus::Superseded, Some(TURN_OVER.into())));
         }
-        let rows = self.just_sent_rows(handle);
+        let rows = self.just_sent_rows(handle, entry);
         if !stopped.ran {
             handle.queue_paused.store(false, Ordering::Release);
         }
@@ -495,7 +505,7 @@ impl DocHost {
         let again = commands[at + 1..]
             .iter()
             .take_while(|c| !is_prompt(c))
-            .filter(|c| matches!(c.payload, SessionCommandPayload::Interrupt { everything: None }))
+            .filter(|c| matches!(c.payload, SessionCommandPayload::Interrupt { everything: None, .. }))
             .map(|c| c.id.clone())
             .collect();
         if let Some(mark) = lock(&handle.stopped_by).as_mut() {
@@ -525,7 +535,7 @@ impl DocHost {
                 let commands = handle.doc.read_commands().unwrap_or_default();
                 let waiting = !pending_before(&commands, &entry).is_empty()
                     || (!handle.queue_paused.load(Ordering::Acquire)
-                        && !host.just_sent_rows(&handle).is_empty());
+                        && !host.just_sent_rows(&handle, &entry).is_empty());
                 if !waiting && !sessions.turn_live(&chat_id) {
                     break;
                 }
@@ -635,7 +645,7 @@ impl DocHost {
         let background = sessions.holds_background_work(chat_id);
         let from_agents = handle.doc.read_queue()?.iter().any(from_an_agent);
         let holds = !pending.is_empty()
-            || !self.just_sent_rows(handle).is_empty()
+            || !self.just_sent_rows(handle, entry).is_empty()
             || from_agents
             || sessions.has_unrun_steers(chat_id);
         store.stop_everything(chat_id, stop_id, &entry.id, Stopping {
@@ -663,7 +673,7 @@ impl DocHost {
             }
             sessions.run_again(chat_id, stopped).await;
         }
-        let mut rows = self.just_sent_rows(handle);
+        let mut rows = self.just_sent_rows(handle, entry);
         for id in &rows {
             sessions.forget_cancelled(chat_id, id);
         }

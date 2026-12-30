@@ -280,7 +280,7 @@ impl Chat<'_> {
         self.suite
             .core
             .doc_host
-            .queue_command(&self.id, SessionCommandPayload::Interrupt { everything: None })
+            .queue_command(&self.id, SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
             .unwrap();
     }
 

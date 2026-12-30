@@ -1498,7 +1498,7 @@ impl SessionHandle {
         let client = self.core.client()?;
         self.core.queue_command(
             &client.config.device_id,
-            SessionCommandPayload::Interrupt { everything: None },
+            SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() },
         )?;
         client.after_command(&self.core, false);
         Ok(())
@@ -1511,6 +1511,7 @@ impl SessionHandle {
             &client.config.device_id,
             SessionCommandPayload::Interrupt {
                 everything: Some(stop_id.clone()),
+                restart_with: Vec::new(),
             },
         )?;
         client.after_command(&self.core, false);

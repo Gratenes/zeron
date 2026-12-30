@@ -311,7 +311,7 @@ async fn a_held_row_sent_while_its_image_is_on_the_way_goes_once_it_lands() {
             .doc_host
             .queue_command(
                 CHAT,
-                zeron_doc::SessionCommandPayload::Interrupt { everything: Some("stop-1".into()) },
+                zeron_doc::SessionCommandPayload::Interrupt { everything: Some("stop-1".into()), restart_with: Vec::new() },
             )
             .unwrap();
         let rows = || rig.core.doc_host.open(CHAT).unwrap().doc().read_queue().unwrap();

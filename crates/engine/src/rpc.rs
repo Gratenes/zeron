@@ -4560,6 +4560,7 @@ impl RpcService for EngineRpc {
                         &p.chat_id,
                         zeron_doc::SessionCommandPayload::Interrupt {
                             everything: Some(stop_id.clone()),
+                            restart_with: Vec::new(),
                         },
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;

@@ -2724,7 +2724,7 @@ impl Tools {
         self.ensure_within_reach(&chat, args.peer).await?;
         let command_id = self
             .zeron
-            .queue_command(&chat.id, &SessionCommandPayload::Interrupt { everything: None })
+            .queue_command(&chat.id, &SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() })
             .await?;
         self.acknowledge_turn(&chat, &json!({ "outcome": "interrupted" })).await;
         Ok(json!({ "chatId": chat.id, "commandId": command_id }))

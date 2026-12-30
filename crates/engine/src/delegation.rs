@@ -1161,6 +1161,7 @@ pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
 pub(crate) fn interrupt_for(doc_host: &DocHost, child: &str, stop_id: &str) {
     let payload = SessionCommandPayload::Interrupt {
         everything: Some(stop_id.to_owned()),
+        restart_with: Vec::new(),
     };
     if let Err(error) = doc_host.queue_command(child, payload) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");

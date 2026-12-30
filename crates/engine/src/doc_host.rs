@@ -6648,11 +6648,12 @@ impl DocHost {
                 )
                 .await
             }
-            SessionCommandPayload::Interrupt { everything: None } => {
+            SessionCommandPayload::Interrupt { everything: None, .. } => {
                 self.stop_this_chat(sessions, handle, entry).await
             }
             SessionCommandPayload::Interrupt {
                 everything: Some(stop_id),
+                ..
             } => {
                 self.stop_everything_here(sessions, handle, entry, stop_id)
                     .await

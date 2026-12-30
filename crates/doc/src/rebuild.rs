@@ -284,7 +284,7 @@ mod tests {
     fn command(id: &str, status: SessionCommandStatus) -> SessionCommandEntry {
         SessionCommandEntry {
             id: id.into(),
-            payload: SessionCommandPayload::Interrupt { everything: None },
+            payload: SessionCommandPayload::Interrupt { everything: None, restart_with: Vec::new() },
             issued_by: "dev-b".into(),
             issued_at: 9,
             based_on: None,
