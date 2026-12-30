@@ -684,7 +684,7 @@ id = "stop-this-chat"
 title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again; a Stop never ends a turn that began after it was pressed). StopEverything also stops every running chat below it and holds every queued message until it is sent, also after a Resume (QueuedMessage.held); ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1). zgx's composer has a split Stop button (Escape stops this chat, Shift+Escape everything, after any open menu, dialog or search has closed) and a strip above it for the side chats still running (Stop all) or stopped (Resume all) and the messages kept back; zgx's sidebar item, its subagent tray and the phone's stop icons for delegated chats use StopEverything too"
 owner = "Zeron Management (8a6897a4)"
 branch = "stop-this-chat"
-commits = ["c294d78b1", "ae8d34a8a", "06d851fc3", "c568e0e1f", "d8a7d0f9a", "e7416be9e", "fffcf9902"]
+commits = ["c294d78b1", "ae8d34a8a", "06d851fc3", "c568e0e1f", "d8a7d0f9a", "e7416be9e", "fffcf9902", "00f5473fa"]
 markers = [
   ["crates/rpc/src/lib.rs", '"StopEverything"'],
   ["crates/rpc/src/lib.rs", '"ResumeEverything"'],
