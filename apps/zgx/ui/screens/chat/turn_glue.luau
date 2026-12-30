@@ -3,6 +3,7 @@
 local cloud = require("@account/cloud")
 local sessions = require("@account/sessions")
 local TurnState = require("@app/screens/chat/turn_state")
+local stops = require("@app/screens/chat/stops")
 
 local M = {}
 
@@ -78,6 +79,13 @@ function M.of(session: () -> any, messages: any?): (m: any, sending: boolean) ->
 			host = host,
 		}
 		local said = TurnState.of(turn)
+		if said == nil and m.role == "user" then
+			local till = stops.restarts_until(s.id, m.id)
+			if till then
+				judge_again_at(till)
+				said = { text = ui.t("chat.turn_state.restarting"):get(), note = true }
+			end
+		end
 		if type(m.id) == "string" then
 			if sending then
 				said = TurnState.keep_step(stepped[m.id], said, turn)

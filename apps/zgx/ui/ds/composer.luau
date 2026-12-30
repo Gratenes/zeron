@@ -16,6 +16,7 @@ local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
 local dock = require("@self/composer_dock")
 local ask = require("@self/composer_ask")
+local ComposerStop = require("@self/composer_stop")
 local mentions = require("@self/composer_mentions")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
@@ -111,7 +112,8 @@ export type Props = {
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
 	on_stop: (() -> ())?,
-	on_escape: (() -> boolean)?,
+	stops: ComposerStop.Stops?,
+	on_escape: ((e: any) -> boolean)?,
 	on_attach: (() -> ())?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
@@ -196,6 +198,7 @@ local DEVICE_MAX, DEVICE_KEEP, DEVICE_MIN = 120, 72, 36
 local PLACE_CHEVRON = 14
 local CHIP_H, CHIP_RADIUS = 24, "$radius.lg"
 local LIFT = "$zeron.space.hair"
+local STOP_SHIFT = 2
 type Folded = { level: number, access_at: { [string]: number }, where_icon: number?, model_at: { [string]: number }? }
 local FOOTER_SIDES, FOOTER_GAP = 20, 4
 local function head_gap(): number
@@ -1407,6 +1410,12 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_stop,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$zeron.primary.text" },
 	}
+	if props.stops then
+		local stops = props.stops
+		stop_button = ui.show(function(): boolean
+			return ComposerStop.offers(stops)
+		end, ComposerStop.Button { stops = stops, on_stop = props.on_stop, shift = STOP_SHIFT }, stop_button)
+	end
 	local function ask_controls(): Node
 		return ui.row {
 			gap = "$space.2",
@@ -1981,9 +1990,12 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 					end
-					if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
-						if props.on_escape and props.on_escape() then
+					if e.key == "Escape" and not e.cmd and not e.alt then
+						if props.on_escape and props.on_escape(e) then
 							return true
+						end
+						if e.shift then
+							return false
 						end
 						local el = field:peek()
 						if el then
@@ -1996,6 +2008,9 @@ return ui.component(function(props: Props): Node
 					if e.key == "Enter" and not e.shift and not enter_breaks then
 						if e.cmd and not has_text() and not has_cargo() and props.queue and props.on_queue_send then
 							local list = props.queue:peek()
+							if #list == 0 and props.stops and props.stops.unsent then
+								list = props.stops.unsent:peek()
+							end
 							local newest = list[#list]
 							if newest then
 								props.on_queue_send(newest.id)
@@ -2397,7 +2412,10 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local footer_size, deck_size, outer_size = ui.ref(), ui.ref(), ui.ref()
+	local strip: Node? = if props.stops
+		then ComposerStop.Strip(props.stops, { on_send = props.on_queue_send, on_edit = props.on_queue_edit, on_remove = props.on_queue_remove })
+		else nil
+	local footer_size, deck_size, strip_size, outer_size = ui.ref(), ui.ref(), ui.ref(), ui.ref()
 	local body = ui.column {
 		w_full = true,
 		relative = true,
@@ -2435,6 +2453,7 @@ return ui.component(function(props: Props): Node
 			enter = { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
 			exit = { opacity = 0, duration = 160 },
 		}),
+		ui.column { ref = strip_size, w_full = true, shrink = 0, strip },
 		ui.column {
 			w_full = true,
 			shrink = 0,
@@ -2496,12 +2515,13 @@ return ui.component(function(props: Props): Node
 		end)
 		local last: Sizes? = nil
 		ui.effect(function()
-			local footer_h, deck_h, actual = footer_size.height, deck_size.height, outer_size.height
+			local footer_h, deck_h, strip_h, actual = footer_size.height, deck_size.height, strip_size.height, outer_size.height
 			local context = if props.snap then props.snap:get() else 0
-			if footer_h == nil or deck_h == nil or not actual or actual <= 0 then
+			if footer_h == nil or deck_h == nil or strip_h == nil or not actual or actual <= 0 then
 				return
 			end
-			local sizes: Sizes = { rest = rest:get() + footer_h + deck_h, target = target_h:get() + footer_h + deck_h,
+			local around = footer_h + deck_h + strip_h
+			local sizes: Sizes = { rest = rest:get() + around, target = target_h:get() + around,
 				presented = actual, active = transition.active:get(), ready = ready:get(),
 				settling = transition.settling:get(), context = context }
 			local was = last

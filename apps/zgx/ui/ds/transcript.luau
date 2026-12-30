@@ -56,6 +56,7 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_retry: ((id: string) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
+	closing: (() -> string?)?,
 	on_jump: (() -> ())?,
 	on_jump_width: ((w: number?) -> ())?,
 	beside: (() -> number?)?,
@@ -422,7 +423,7 @@ local function seed_of(id: string): number
 end
 
 -- (`step`: said as a setup step's tool row, `summary` its group's line.)
-export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
+export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string?, note: boolean? }
 
 -- The line said in a working word's place: a ring while it's still on its
 -- way, then its words, in the working word's quiet ink.
@@ -442,7 +443,10 @@ local function turn_line(line: () -> TurnLine?): Node
 			end,
 			text_size = "$font.size.sm",
 			line_height = "$font.line.sm",
-			color = "$text.tertiary",
+			color = function(): string
+				local l = line()
+				return if l and l.note then "$text.secondary" else "$text.tertiary"
+			end,
 		},
 	}
 end
@@ -2229,6 +2233,7 @@ local function Transcript(props: Props): Node
 		local function last(): boolean
 			return index:get() == count:get()
 		end
+		local closing = props.closing
 		local inner = ui.ref()
 		local outer = ui.ref()
 		local row_w: number? = nil
@@ -2348,6 +2353,22 @@ local function Transcript(props: Props): Node
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+				if closing
+					then ui.show(function(): boolean
+						return last() and closing() ~= nil
+					end, function(): Node
+						return ui.text {
+							function(): string
+								return closing() or ""
+							end,
+							role = "status",
+							mt = "$space.4",
+							text_size = "$font.size.sm",
+							line_height = "$font.line.sm",
+							color = "$text.secondary",
+						}
+					end)
+					else nil,
 			},
 		}
 	end

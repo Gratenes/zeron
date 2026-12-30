@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local T = require("@ds/transcript")
 local store = require("@app/screens/chat/store")
+local stops = require("@app/screens/chat/stops")
 local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
@@ -170,8 +171,8 @@ local function Session(id: Id?): Node
 		h_full = true,
 		min_h = 0,
 		on_key = function(e): boolean
-			if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
-				return store.escape()
+			if e.key == "Escape" then
+				return store.escape(e)
 			end
 			return false
 		end,
@@ -253,6 +254,10 @@ local function Session(id: Id?): Node
 						turn_state = TurnGlue.of(function(): any
 							return store.session:get()
 						end, store.messages),
+						closing = function(): string?
+							local now = store.session:get()
+							return if now and not now.running then stops.closing(now.id) else nil
+						end,
 						on_retry = function(message: string)
 							local s = which()
 							if s then

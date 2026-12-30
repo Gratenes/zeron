@@ -889,6 +889,28 @@
       "more": "另有 {n} 个",
       "comment_from": "来自 {plugin}"
     },
+    "composer_stop": {
+      "this_chat": "停止此对话",
+      "everything": "全部停止",
+      "more": "更多停止方式",
+      "keep_going": "{n, plural, other {# 个侧边对话会继续}}",
+      "still_sent": "你已发送的消息仍会送达",
+      "with_side_chats": "{n, plural, other {此对话及其 # 个侧边对话}}",
+      "kept_unsent": "你已发送的消息会等你再次发送",
+      "esc": "Esc",
+      "shift_esc": "Shift + Esc",
+      "running": "{n, plural, other {仍有 # 个侧边对话在运行}}",
+      "stopped": "{n, plural, other {已停止 # 个侧边对话}}",
+      "stopped_alone": "此对话已停止",
+      "stop_all": "全部停止",
+      "stop_all_hint": "停止此对话及其侧边对话",
+      "resume_all": "全部继续",
+      "resume": "继续",
+      "resume_hint": "从停止处继续工作",
+      "send": "发送",
+      "unsent": "等你发送的消息",
+      "only_files": "仅文件"
+    },
     "composer_dock": {
       "fold": "折叠{title}",
       "open": "打开{title}",
@@ -1227,9 +1249,9 @@
         "terms": "折叠 思考 工具 对话记录 紧凑 密度 collapse thinking tools transcript dense density"
       },
       "escape_stops": {
-        "label": "按 Escape 停止智能体",
-        "description": "没有打开对话框或菜单时生效。",
-        "terms": "停止 中断 取消 运行 键盘 esc interrupt cancel halt run keyboard"
+        "label": "用 Esc 停止",
+        "description": "没有打开对话框、菜单或搜索时，Esc 停止当前对话，Shift + Esc 连同其侧边对话一起停止。",
+        "terms": "esc shift 退出键 中断 取消 停止 运行 键盘 智能体 侧边对话 全部 interrupt cancel halt run keyboard"
       },
       "close_panel": {
         "label": "关闭最后一个标签页时关闭面板",
@@ -3494,7 +3516,14 @@
       "outbox_uploading": "正在上传…",
       "outbox_failed": "未发送"
     },
+    "stops": {
+      "stopped": "{n, plural, other {已停止此对话和 # 个侧边对话。}}",
+      "stopped_alone": "已停止此对话。",
+      "stop_failed": "无法全部停止",
+      "resume_failed": "无法继续"
+    },
     "turn_state": {
+      "restarting": "已停止，正在用你的消息重新开始。",
       "interrupted": "已中断",
       "waking": "正在唤醒 Cloud 机器…",
       "updating": "正在更新 Cloud 机器…",

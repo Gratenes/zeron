@@ -6,6 +6,7 @@ local T = require("@ds/transcript")
 local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local store = require("@app/screens/chat/store")
+local stops = require("@app/screens/chat/stops")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
@@ -517,9 +518,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		send_with = function(): string
 			return prefs.send_with:get()
 		end,
-		on_escape = function(): boolean
-			return store.escape_chat(chat, running:peek())
+		on_escape = function(e: any): boolean
+			return store.escape_chat(chat, running:peek(), e, view.messages)
 		end,
+		stops = stops.bind {
+			id = function(): string?
+				return if unsent() then nil else chat
+			end,
+			unsent = asks.unsent,
+			keys = function(): boolean
+				return prefs.escape_stops:get()
+			end,
+		},
 		disabled = function(): boolean
 			local s = session:get()
 			return s ~= nil and (s.state == "missing" or s.state == "offline")
@@ -674,7 +684,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			sent:after(function() end, failed)
 		end,
 		on_stop = function()
-			store.interrupt(chat)
+			store.stop(chat, view.messages)
 		end,
 		question = asks.question,
 		chosen = asks.chosen,
@@ -857,6 +867,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()
 		end),
+		closing = if tab.kind == "subagent" then nil else function(): string?
+			local now = view.session:get()
+			return if now and not now.running then stops.closing(chat) else nil
+		end,
 		on_retry = function(message: string)
 			store.retry(chat, message)
 		end,
@@ -921,9 +935,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			table.insert(body, DropOverlay { shown = carrying, id = `lane-drop-{slot}` })
 			table.insert(body, DropOverlay { shown = carrying_session, id = `lane-drop-mention-{slot}`, label = ui.t("chat.composer.drop_to_mention") :: any })
 			body.on_key = function(e: any): boolean
-				if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
+				if e.key == "Escape" then
 					local s = view.session:peek()
-					return store.escape_chat(chat, s ~= nil and s.running == true)
+					return store.escape_chat(chat, s ~= nil and s.running == true, e, view.messages)
 				end
 				return false
 			end

@@ -681,7 +681,7 @@ rust = [["zeron-engine", "endpoint_models_join_the_builtins_with_claude_effort_l
 
 [[feature]]
 id = "stop-this-chat"
-title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again; a Stop never ends a turn that began after it was pressed). StopEverything also stops every running chat below it and holds every queued message until it is sent, also after a Resume (QueuedMessage.held); ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1). zgx's sidebar and composer items and the phone's stop icons for delegated chats use StopEverything, and zgx's session list has what a stop stopped"
+title = "Stop ends only this chat's own turn (its side chats keep running and still wake it; a message sent just before the Stop that had not run starts the chat again; a Stop never ends a turn that began after it was pressed). StopEverything also stops every running chat below it and holds every queued message until it is sent, also after a Resume (QueuedMessage.held); ResumeEverything continues only what that stop ended (Session.stopped, capability stop-everything-v1). zgx's composer has a split Stop button (Escape stops this chat, Shift+Escape everything, after any open menu, dialog or search has closed) and a strip above it for the side chats still running (Stop all) or stopped (Resume all) and the messages kept back; zgx's sidebar item, its subagent tray and the phone's stop icons for delegated chats use StopEverything too"
 owner = "Zeron Management (8a6897a4)"
 branch = "stop-this-chat"
 commits = ["c294d78b1", "ae8d34a8a", "06d851fc3", "c568e0e1f", "d8a7d0f9a", "e7416be9e", "fffcf9902"]
@@ -703,6 +703,12 @@ markers = [
   ["apps/zgx/src/chat.rs", '"chat\.resume_everything"'],
   ["apps/zgx/ui/screens/shell/sidebar.luau", 'sessions\.stop_everything\('],
   ["apps/zgx/src/sessions.rs", 'fn stopped_value'],
+  ["apps/zgx/src/sessions.rs", 'fn stops_everything'],
+  ["apps/zgx/ui/ds/composer_stop.luau", 'function M\.Strip'],
+  ["apps/zgx/ui/screens/chat/stops.luau", 'function M\.strip'],
+  ["apps/zgx/ui/screens/chat/store.luau", 'function M\.escape_chat\(.*messages'],
+  ["apps/zgx/ui/templates/zeron-v2/screens/chat/composer.luau", 'stops\.bind'],
   ["apps/android/app/src/main/java/sh/zeron/android/ui/Companions.kt", 'model\.stopEverything\('],
 ]
-rust = [["zeron-engine", "stop_everything"], ["zeron-engine", "stopping_this_chat", "delegation"], ["zeron-engine", "just_before_a_stop", "message_queue"], ["zeron-engine", "everything_stays_stopped", "delegation"], ["zeron-engine", "held_message", "message_queue"], ["zeron-engine", "held_message", "delegation"], ["zeron-engine", "a_stop_pressed", "message_queue"], ["zeron-engine", "a_stop_pressed", "runtime_survival"], ["zeron-engine", "a_stop_ends_only_the_run_it_was_pressed_at"], ["zeron-doc", "stop_and_resume_commands_keep_their_wire_shape"], ["zeron-doc", "a_held_row_stays_held"], ["zeron-zgx", "what_stop_everything_stopped_is_on_a_chat_s_row_until_it_is_resumed"]]
+rust = [["zeron-engine", "stop_everything"], ["zeron-engine", "stopping_this_chat", "delegation"], ["zeron-engine", "just_before_a_stop", "message_queue"], ["zeron-engine", "everything_stays_stopped", "delegation"], ["zeron-engine", "held_message", "message_queue"], ["zeron-engine", "held_message", "delegation"], ["zeron-engine", "a_stop_pressed", "message_queue"], ["zeron-engine", "a_stop_pressed", "runtime_survival"], ["zeron-engine", "a_stop_ends_only_the_run_it_was_pressed_at"], ["zeron-doc", "stop_and_resume_commands_keep_their_wire_shape"], ["zeron-doc", "a_held_row_stays_held"], ["zeron-zgx", "what_stop_everything_stopped_is_on_a_chat_s_row_until_it_is_resumed"], ["zeron-zgx", "a_device_says_whether_it_can_stop_everything"], ["zeron-zgx", "a_chat_s_row_says_its_last_turn_was_interrupted"], ["zeron-zgx", "a_message_kept_by_stop_everything_is_held_on_its_queue_row"]]
+luau = ["Stop: ", "Stop keys: ", "Stop strip: ", "Stop in "]

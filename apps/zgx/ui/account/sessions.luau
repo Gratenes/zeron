@@ -20,6 +20,7 @@ export type Chat = {
 	waiting: { WaitingOn }?,
 	waiting_since: number?,
 	stopped: Stopped?,
+	interrupted: boolean?,
 	working_since: number?,
 	sleep_until: number?,
 	woke: number?,
@@ -44,10 +45,12 @@ export type Child = {
 	model: string?,
 	since: number?,
 	stopped: Stopped?,
+	interrupted: boolean?,
+	turn: string?,
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon?, by: string? }
-export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
+export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, stops_everything: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {
@@ -164,6 +167,59 @@ function M.children(id: string?): { Child }
 		return {}
 	end
 	return (M.now:get().children or {})[id] or {}
+end
+
+function M.row(id: string): any
+	local now = M.now:get()
+	for _, list in { now.chats, now.archived or {} } do
+		for _, c in list do
+			if c.id == id then
+				return c
+			end
+		end
+	end
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then
+				return c
+			end
+		end
+	end
+	return nil
+end
+
+function M.running_below(id: string): { string }
+	local children = M.now:get().children or {}
+	local out: { string } = {}
+	local seen: { [string]: boolean } = { [id] = true }
+	local function walk(parent: string)
+		for _, c in children[parent] or {} do
+			if not seen[c.id] then
+				seen[c.id] = true
+				if c.status and RUNNING[c.status] then
+					table.insert(out, c.id)
+				end
+				walk(c.id)
+			end
+		end
+	end
+	walk(id)
+	return out
+end
+
+function M.stops_everything(id: string): boolean
+	local row = M.row(id)
+	local host = row and row.device
+	local here, there = false, host == nil or host == ""
+	for _, d in M.now:get().devices or {} do
+		if d.here then
+			here = d.stops_everything == true
+		end
+		if d.id == host then
+			there = d.stops_everything == true
+		end
+	end
+	return here and there
 end
 
 function M.ran_on(c: { [string]: any }): string?

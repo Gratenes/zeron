@@ -388,9 +388,9 @@ return function(): Node
 			if sidebar and sidebar.key_pressed then
 				sidebar.key_pressed(string.match(e.key, "^[1-9]$") ~= nil and not (e.shift or e.alt or (e.ctrl and e.meta)))
 			end
-			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
+			if e.key == "Escape" and not (e.cmd or e.alt or e.ctrl) then
 				local store: any = boundary.load("@app/screens/chat/store")
-				return store ~= nil and store.escape ~= nil and (store.escape :: any)() == true
+				return store ~= nil and store.escape ~= nil and (store.escape :: any)(e) == true
 			end
 			if e.key == "i" and not (e.editing or e.shift or e.cmd or e.alt or e.ctrl or e.meta or e["repeat"]) then
 				local name = route.current:peek().name

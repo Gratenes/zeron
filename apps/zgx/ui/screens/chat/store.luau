@@ -5,6 +5,8 @@ local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
+local sessions = require("@account/sessions")
+local stops = require("@app/screens/chat/stops")
 
 local M = {}
 
@@ -241,31 +243,57 @@ function M.catalog_on(device: string?)
 	ui.invoke("chat.catalog_on", { device = device })
 end
 
-function M.escape_chat(id: string, running: boolean): boolean
+local finds: { [any]: () -> boolean } = {}
+function M.closes_find(messages: any, close: () -> boolean)
+	finds[messages] = close
+end
+
+function M.stop(id: string, messages: any?)
+	local s = M.session:peek()
+	stops.pressed(id, messages or (if s and s.id == id then M.messages else nil))
+	M.interrupt(id)
+end
+
+function M.escape_chat(id: string, running: boolean, e: any?, messages: any?): boolean
+	if e and (e.cmd or e.alt or e.ctrl) then
+		return false
+	end
 	if shared.let_go() then
 		return true
 	end
-	if not prefs.escape_stops:peek() or not running then
-		return false
-	end
-	M.interrupt(id)
-	return true
-end
-
-function M.escape(): boolean
-	if shared.let_go() then
+	local close_find = finds[messages or M.messages]
+	if close_find and close_find() then
 		return true
 	end
 	if not prefs.escape_stops:peek() then
 		return false
 	end
-	local now = route.current:peek()
-	local s = M.session:peek()
-	if now.name ~= "session" or not s or s.id ~= now.session or not s.running then
+	local everything = e ~= nil and e.shift == true
+	if everything then
+		if not sessions.stops_everything(id) or not (running or stops.side_chats(id) > 0) then
+			return false
+		end
+	elseif not running then
 		return false
 	end
-	M.interrupt(s.id)
+	if e and e["repeat"] then
+		return true
+	end
+	if everything then
+		stops.everything(id)
+	else
+		M.stop(id, messages)
+	end
 	return true
+end
+
+function M.escape(e: any?): boolean
+	local now = route.current:peek()
+	local s = M.session:peek()
+	if now.name ~= "session" or not s or s.id ~= now.session then
+		return not (e and (e.cmd or e.alt or e.ctrl)) and shared.let_go()
+	end
+	return M.escape_chat(s.id, s.running == true, e, M.messages)
 end
 
 return M

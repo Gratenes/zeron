@@ -1301,7 +1301,7 @@ M.Panel = ui.component(function(props: Props): Node
 			return nil
 		end
 		local s = state.of(k)
-		if e.key == "Escape" and not (e.cmd or e.ctrl or e.alt or e.shift) and s.active then
+		if e.key == "Escape" and not (e.cmd or e.ctrl or e.alt) and s.active then
 			local r = chip_refs[s.active]
 			local el = if r then r:peek() else nil
 			if el and el:focus() then

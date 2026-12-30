@@ -119,6 +119,14 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		M.shown:set(false)
 	end
 
+	store.closes_find(messages, function(): boolean
+		if not M.shown:peek() then
+			return false
+		end
+		M.close()
+		return true
+	end)
+
 	function M.marks(): any
 		return {
 			query = function(): string

@@ -137,7 +137,22 @@ function M.bind(b: Bind): { [string]: any }
 			return if s and s[key] then s[key] else {}
 		end)
 	end
-	local queue = list("queue")
+	local whole = list("queue")
+	local function kept(q: any): boolean
+		return q.held == true and not q.editing and not q.locked
+	end
+	local function rows(held: boolean): any
+		return ui.computed(function(): { any }
+			local out = {}
+			for _, q in whole:get() do
+				if kept(q) == held then
+					table.insert(out, q)
+				end
+			end
+			return out
+		end)
+	end
+	local queue, unsent = rows(false), rows(true)
 	local function on_ask(f: (id: string, request: string) -> ())
 		return function()
 			local id, a = b.id(), ask:peek()
@@ -186,6 +201,7 @@ function M.bind(b: Bind): { [string]: any }
 		end,
 		on_deny = on_ask(store.deny),
 		queue = queue,
+		unsent = unsent,
 		on_queue_send = function(item: string)
 			local id = b.id()
 			if id then
@@ -207,8 +223,13 @@ function M.bind(b: Bind): { [string]: any }
 		on_queue_reorder = function(from: number, to: number)
 			local id = b.id()
 			local items = queue:peek()
-			if id and items[from] then
-				store.queue(id, { op = "move", item = items[from].id, to = to })
+			if id and items[from] and items[to] then
+				for at, q in whole:peek() do
+					if q.id == items[to].id then
+						store.queue(id, { op = "move", item = items[from].id, to = at })
+						break
+					end
+				end
 			end
 		end,
 		todos = list("todos"),

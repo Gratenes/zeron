@@ -7302,6 +7302,9 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
             if !q["config"].is_null() && runs_otherwise(&config, &q["config"]) {
                 fields.push(("reconfigures", Value::Bool(true)));
             }
+            if q["held"].as_bool() == Some(true) {
+                fields.push(("held", Value::Bool(true)));
+            }
             Value::record(fields)
         })
         .collect();
@@ -8440,6 +8443,23 @@ mod tests {
         assert_eq!(label(&chats).as_deref(), Some("Kimi K3"));
         let model = session_value(&chats, &open, false).field("model").map(text);
         assert_eq!(model.as_deref(), Some("pi/kimi-k3"));
+    }
+
+    #[test]
+    fn a_message_kept_by_stop_everything_is_held_on_its_queue_row() {
+        let chats = Chats::default();
+        let open = Open {
+            id: "c".into(),
+            queue: vec![
+                json!({ "id": "q1", "text": "waits its turn" }),
+                json!({ "id": "q2", "text": "waits for me", "held": true }),
+                json!({ "id": "q3", "text": "let go", "held": false }),
+            ],
+            ..Open::default()
+        };
+        let v = session_value(&chats, &open, false);
+        let held: Vec<bool> = v.field("queue").unwrap().list().iter().map(|q| q.field("held").is_some_and(Value::truthy)).collect();
+        assert_eq!(held, [false, true, false]);
     }
 
     #[test]

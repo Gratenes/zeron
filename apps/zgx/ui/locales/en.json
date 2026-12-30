@@ -889,6 +889,28 @@
       "more": "+{n} more",
       "comment_from": "From {plugin}"
     },
+    "composer_stop": {
+      "this_chat": "Stop this chat",
+      "everything": "Stop everything",
+      "more": "More ways to stop",
+      "keep_going": "{n, plural, one {# side chat keeps going} other {# side chats keep going}}",
+      "still_sent": "Messages you sent still go through",
+      "with_side_chats": "{n, plural, one {This chat and its side chat} other {This chat and its # side chats}}",
+      "kept_unsent": "Messages you sent wait until you send them",
+      "esc": "Esc",
+      "shift_esc": "Shift + Esc",
+      "running": "{n, plural, one {# side chat still running} other {# side chats still running}}",
+      "stopped": "{n, plural, one {# side chat stopped} other {# side chats stopped}}",
+      "stopped_alone": "This chat is stopped",
+      "stop_all": "Stop all",
+      "stop_all_hint": "Stops this chat and its side chats",
+      "resume_all": "Resume all",
+      "resume": "Resume",
+      "resume_hint": "Picks the work back up where it stopped",
+      "send": "Send",
+      "unsent": "Messages that wait for you to send them",
+      "only_files": "Files only"
+    },
     "composer_dock": {
       "fold": "Fold {title}",
       "open": "Open {title}",
@@ -1227,9 +1249,9 @@
         "terms": "collapse thinking tools transcript dense density"
       },
       "escape_stops": {
-        "label": "Stop agent with Escape",
-        "description": "When no dialog or menu is open.",
-        "terms": "esc interrupt cancel halt run keyboard"
+        "label": "Stop with Escape",
+        "description": "Esc stops the chat you're in and Shift + Esc stops its side chats too, when no dialog, menu or search is open.",
+        "terms": "esc shift interrupt cancel halt run keyboard agent side chats everything"
       },
       "close_panel": {
         "label": "Close the panel with its last tab",
@@ -3494,7 +3516,14 @@
       "outbox_uploading": "Uploading…",
       "outbox_failed": "Didn't send"
     },
+    "stops": {
+      "stopped": "{n, plural, one {Stopped this chat and # side chat.} other {Stopped this chat and # side chats.}}",
+      "stopped_alone": "Stopped this chat.",
+      "stop_failed": "Couldn't stop everything",
+      "resume_failed": "Couldn't resume"
+    },
     "turn_state": {
+      "restarting": "Stopped. Starting again with your message.",
       "interrupted": "Interrupted",
       "waking": "Waking its Cloud machine…",
       "updating": "Updating its Cloud machine…",

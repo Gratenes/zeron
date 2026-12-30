@@ -160,6 +160,13 @@ struct RowWith {
     agent_icon: Option<String>,
     turn: Option<String>,
     stopped: Option<zeron_proto::SessionStopped>,
+    interrupted: bool,
+}
+
+fn interrupted(session: Option<&Session>) -> bool {
+    session
+        .and_then(|s| s.last_turn_outcome)
+        .is_some_and(|o| o.status == zeron_proto::DoneStatus::Interrupted && !o.resumes)
 }
 
 fn finished_turn(session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) -> (Option<String>, bool) {
@@ -557,8 +564,9 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         working_side_chats: 0,
         known_project: project.is_some(),
         agent_icon: harness.and_then(crate::agents::registry_icon),
-        turn: None,
+        turn: finished_turn(session, at).0,
         stopped: session.and_then(|s| s.stopped.clone()),
+        interrupted: interrupted(session),
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -593,6 +601,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("model", opt(c["config"]["model"].as_str())),
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("stopped", with.stopped.as_ref().map_or(Value::Nil, stopped_value)),
+        ("interrupted", Value::Bool(with.interrupted)),
+        ("turn", with.turn.as_deref().map_or(Value::Nil, Value::from)),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks: seen_marks(c), with, value });
 }
@@ -631,6 +641,7 @@ fn top_row(
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         stopped: session.and_then(|s| s.stopped.clone()),
+        interrupted: interrupted(session),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -660,6 +671,7 @@ fn top_row(
         ("waiting", with.waiting.as_deref().map_or(Value::Nil, waiting_value)),
         ("waiting_since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("stopped", with.stopped.as_ref().map_or(Value::Nil, stopped_value)),
+        ("interrupted", Value::Bool(with.interrupted)),
         ("working_since", with.working_since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("sleep_until", with.sleep.filter(|s| s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("woke", with.sleep.filter(|s| !s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
@@ -1170,6 +1182,7 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
+                    ("stops_everything", Value::Bool(stops_everything(d))),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
@@ -1496,6 +1509,12 @@ pub(crate) fn is_cloud(d: &Json) -> bool {
         || d["capabilities"]
             .as_array()
             .is_some_and(|c| c.iter().any(|c| matches!(c.as_str(), Some("cloud-session" | "cloud-account"))))
+}
+
+fn stops_everything(d: &Json) -> bool {
+    d["capabilities"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(zeron_proto::capabilities::STOP_EVERYTHING_V1)))
 }
 
 fn removal_refused(error: &str) -> Outcome {
@@ -2525,6 +2544,56 @@ mod tests {
     }
 
     use super::rfc3339 as iso;
+
+    #[test]
+    fn a_device_says_whether_it_can_stop_everything() {
+        let s = Sessions::default();
+        *s.here.borrow_mut() = Some("here".into());
+        *s.devices.borrow_mut() = json!([
+            { "id": "here", "capabilities": ["chat-share-v1", zeron_proto::capabilities::STOP_EVERYTHING_V1] },
+            { "id": "older", "capabilities": ["chat-share-v1"] },
+            { "id": "oldest" },
+        ]);
+        let v = s.value();
+        let says = |id: &str| {
+            let devices = v.field("devices").unwrap().list();
+            let d = devices.iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap();
+            d.field("stops_everything").cloned()
+        };
+        assert_eq!(says("here"), Some(zgx_script::Value::Bool(true)));
+        assert_eq!(says("older"), Some(zgx_script::Value::Bool(false)));
+        assert_eq!(says("oldest"), Some(zgx_script::Value::Bool(false)));
+    }
+
+    #[test]
+    fn a_chat_s_row_says_its_last_turn_was_interrupted() {
+        let now = now_seconds();
+        let s = with_children("2099-01-01T00:00:00Z");
+        s.heard.set(true);
+        let live = |status: &str, resumes: bool| {
+            let row = |id: &str| {
+                json!({ "chatId": id, "deviceId": "d", "status": "idle", "updatedAt": iso(now),
+                    "lastTurnOutcome": { "status": status, "finishedAt": iso(now), "resumes": resumes } })
+            };
+            json!([row("p"), row("a")])
+        };
+        let said = |s: &Sessions| {
+            let v = s.value();
+            let of = |row: &zgx_script::Value| row.field("interrupted").is_some_and(zgx_script::Value::truthy);
+            let kids = v.field("children").unwrap().field("p").unwrap().list();
+            let side = kids.iter().find(|c| c.field("id").map(crate::auth::text).as_deref() == Some("a")).unwrap();
+            (of(chat(&v, "p")), of(side))
+        };
+        s.set_live(live("completed", false));
+        s.publish();
+        assert_eq!(said(&s), (false, false));
+        let before = s.published.get();
+        s.heard(Slot::Live, live("interrupted", false));
+        assert_eq!(s.published.get(), before + 1);
+        assert_eq!(said(&s), (true, true));
+        s.heard(Slot::Live, live("interrupted", true));
+        assert_eq!(said(&s), (false, false), "a turn that goes on by itself wasn't stopped");
+    }
 
     #[test]
     fn running_subagents_go_quiet_with_their_row() {

@@ -1482,7 +1482,7 @@ Page = ui.component(function(props: Props): Node
 		grow = 1,
 		min_h = 0,
 		on_key = function(e: any): boolean?
-			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) and dismiss() then
+			if e.key == "Escape" and not (e.cmd or e.alt or e.ctrl) and dismiss() then
 				return true
 			end
 			return nil

@@ -6,6 +6,7 @@ local Placement = require("@app/screens/chat/composer_place")
 local T = require("@ds/transcript")
 local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
+local stops = require("@app/screens/chat/stops")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
@@ -1212,13 +1213,22 @@ local function Composer(): Node
 			on_stop = function()
 				local id = session_id:peek()
 				if id then
-					store.interrupt(id)
+					store.stop(id)
 				end
 			end,
 			send_with = function(): string
 				return prefs.send_with:get()
 			end,
 			on_escape = store.escape,
+			stops = stops.bind {
+				id = function(): string?
+					return session_id:get()
+				end,
+				unsent = asks.unsent,
+				keys = function(): boolean
+					return prefs.escape_stops:get()
+				end,
+			},
 			queue = shown_queue,
 			can_steer = function(): boolean
 				local s = open()
