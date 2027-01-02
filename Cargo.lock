@@ -8467,7 +8467,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-account-proxy"
-version = "0.3.40"
+version = "0.3.41"
 dependencies = [
  "async-trait",
  "bytes",
